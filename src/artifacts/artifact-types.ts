@@ -1,126 +1,210 @@
 import { z } from "zod";
 
 /**
- * Schema for a single piece of source evidence.
+ * The Open Mind artifact contract, schema version 1.x.
  *
- * Every factual statement served by this server must be backed by at least
- * one Evidence record pointing at a concrete file and line range.
+ * This is the integration boundary between Open Mind (the generator) and this
+ * server (the consumer): a `.openmind` directory containing `manifest.json`
+ * plus the machine-readable artifact files it references. This server depends
+ * ONLY on these schemas — never on Open Mind's internal implementation.
+ */
+
+export const SUPPORTED_SCHEMA_MAJOR = 1;
+
+export const ConfidenceSchema = z.enum(["high", "medium", "low"]);
+export type Confidence = z.infer<typeof ConfidenceSchema>;
+
+/**
+ * A single piece of source evidence. Every factual statement served by this
+ * server must be backed by at least one record pointing at a real file:line.
  */
 export const EvidenceSchema = z.object({
-  filePath: z
+  file: z
     .string()
     .min(1)
     .describe("Source file path, relative to the analyzed repository root"),
-  startLine: z.number().int().positive().describe("First cited line (1-based)"),
-  endLine: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .describe("Last cited line (inclusive); omitted for single-line citations"),
-  snippet: z.string().min(1).describe("Verbatim excerpt from the cited lines"),
-  confidence: z
-    .number()
-    .min(0)
-    .max(1)
-    .describe("Open Mind extraction confidence for this citation (0..1)"),
+  line: z.number().int().positive().describe("Cited line (1-based)"),
+  snippet: z.string().min(1).describe("Verbatim excerpt from the cited line"),
 });
 export type Evidence = z.infer<typeof EvidenceSchema>;
 
-const artifactBase = {
-  id: z.string().min(1).describe("Stable artifact identifier"),
-  title: z.string().min(1),
-  sourceRepo: z.string().min(1).describe("Repository the artifact was generated from"),
-  generatedAt: z.string().min(1).describe("ISO-8601 generation timestamp"),
-  generator: z.string().min(1).describe("Tool and version that produced the artifact"),
-};
+const RepositorySchema = z.object({
+  name: z.string().min(1),
+  root: z.string(),
+  commit: z.string().nullable(),
+});
+export type Repository = z.infer<typeof RepositorySchema>;
 
+// ---------------------------------------------------------------------------
+// manifest.json
+// ---------------------------------------------------------------------------
+export const ManifestSchema = z.object({
+  schemaVersion: z.string().min(1),
+  generator: z.object({ name: z.string().min(1), version: z.string().min(1) }),
+  generatedAt: z.string().min(1),
+  repository: RepositorySchema,
+  artifacts: z.object({
+    metadata: z.string().min(1),
+    glossary: z.string().min(1),
+    architecture: z.string().min(1),
+    flows: z.string().min(1),
+    sourceIndex: z.string().min(1),
+  }),
+});
+export type Manifest = z.infer<typeof ManifestSchema>;
+
+// ---------------------------------------------------------------------------
+// metadata.json
+// ---------------------------------------------------------------------------
+export const MetadataSchema = z.object({
+  schemaVersion: z.string().min(1),
+  repository: RepositorySchema,
+  generatedAt: z.string().min(1),
+  summary: z.object({
+    filesIndexed: z.number().int().nonnegative(),
+    symbolsIndexed: z.number().int().nonnegative(),
+    artifactsGenerated: z.number().int().nonnegative(),
+  }),
+});
+export type Metadata = z.infer<typeof MetadataSchema>;
+
+// ---------------------------------------------------------------------------
+// glossary.json
+// ---------------------------------------------------------------------------
 export const GlossaryEntrySchema = z.object({
   term: z.string().min(1),
-  aliases: z.array(z.string()).default([]),
-  definition: z.string().min(1),
+  kind: z.enum([
+    "class",
+    "function",
+    "service",
+    "event",
+    "config",
+    "module",
+    "concept",
+    "unknown",
+  ]),
+  description: z.string().min(1),
   evidence: z.array(EvidenceSchema).min(1),
+  confidence: ConfidenceSchema,
 });
 export type GlossaryEntry = z.infer<typeof GlossaryEntrySchema>;
 
 export const GlossaryArtifactSchema = z.object({
-  ...artifactBase,
-  type: z.literal("glossary"),
-  entries: z.array(GlossaryEntrySchema).min(1),
+  schemaVersion: z.string().min(1),
+  entries: z.array(GlossaryEntrySchema),
 });
 export type GlossaryArtifact = z.infer<typeof GlossaryArtifactSchema>;
 
+// ---------------------------------------------------------------------------
+// architecture.json
+// ---------------------------------------------------------------------------
 export const ArchitectureComponentSchema = z.object({
   name: z.string().min(1),
-  summary: z.string().min(1),
-  responsibilities: z.array(z.string()).default([]),
-  dependsOn: z.array(z.string()).default([]),
+  kind: z.enum([
+    "service",
+    "module",
+    "component",
+    "database",
+    "queue",
+    "external-system",
+    "unknown",
+  ]),
+  description: z.string().min(1),
+  responsibilities: z.array(z.string()),
   evidence: z.array(EvidenceSchema).min(1),
+  confidence: ConfidenceSchema,
 });
 export type ArchitectureComponent = z.infer<typeof ArchitectureComponentSchema>;
 
 export const ArchitectureArtifactSchema = z.object({
-  ...artifactBase,
-  type: z.literal("architecture"),
-  components: z.array(ArchitectureComponentSchema).min(1),
+  schemaVersion: z.string().min(1),
+  components: z.array(ArchitectureComponentSchema),
 });
 export type ArchitectureArtifact = z.infer<typeof ArchitectureArtifactSchema>;
 
+// ---------------------------------------------------------------------------
+// flows.json
+// ---------------------------------------------------------------------------
 export const FlowStepSchema = z.object({
   order: z.number().int().positive(),
   description: z.string().min(1),
+  component: z.string().nullable(),
   evidence: z.array(EvidenceSchema).min(1),
 });
 export type FlowStep = z.infer<typeof FlowStepSchema>;
 
 export const FlowSchema = z.object({
   name: z.string().min(1),
-  summary: z.string().min(1),
+  description: z.string().min(1),
   steps: z.array(FlowStepSchema).min(1),
+  confidence: ConfidenceSchema,
 });
 export type Flow = z.infer<typeof FlowSchema>;
 
-export const FlowMapArtifactSchema = z.object({
-  ...artifactBase,
-  type: z.literal("flow_map"),
-  flows: z.array(FlowSchema).min(1),
+export const FlowsArtifactSchema = z.object({
+  schemaVersion: z.string().min(1),
+  flows: z.array(FlowSchema),
 });
-export type FlowMapArtifact = z.infer<typeof FlowMapArtifactSchema>;
+export type FlowsArtifact = z.infer<typeof FlowsArtifactSchema>;
 
-export const ArtifactSchema = z.discriminatedUnion("type", [
-  GlossaryArtifactSchema,
-  ArchitectureArtifactSchema,
-  FlowMapArtifactSchema,
-]);
-export type OpenMindArtifact = z.infer<typeof ArtifactSchema>;
-export type ArtifactType = OpenMindArtifact["type"];
+// ---------------------------------------------------------------------------
+// source-index.json
+// ---------------------------------------------------------------------------
+export const SourceSymbolSchema = z.object({
+  name: z.string().min(1),
+  kind: z.string().min(1),
+  line: z.number().int().positive(),
+  snippet: z.string().min(1),
+});
+export type SourceSymbol = z.infer<typeof SourceSymbolSchema>;
 
-export type ContextEntryKind = "glossary_term" | "architecture_component" | "flow";
+export const SourceFileSchema = z.object({
+  path: z.string().min(1),
+  language: z.string().nullable(),
+  symbols: z.array(SourceSymbolSchema),
+});
+export type SourceFile = z.infer<typeof SourceFileSchema>;
+
+export const SourceIndexArtifactSchema = z.object({
+  schemaVersion: z.string().min(1),
+  files: z.array(SourceFileSchema),
+});
+export type SourceIndexArtifact = z.infer<typeof SourceIndexArtifactSchema>;
+
+// ---------------------------------------------------------------------------
+// Derived search index
+// ---------------------------------------------------------------------------
+/** The result `type` exposed by tools; one per artifact family. */
+export type ContextEntryType = "glossary" | "architecture" | "flow" | "source";
 
 /**
  * A normalized, searchable unit derived from an artifact: one glossary term,
- * one architecture component, or one flow. All tools operate on this index.
+ * one architecture component, one flow, or one source symbol. All tools
+ * operate on this index.
  */
 export interface ContextEntry {
-  artifactId: string;
-  artifactType: ArtifactType;
-  kind: ContextEntryKind;
+  type: ContextEntryType;
   name: string;
-  aliases: string[];
-  /** Human-readable text (definition, summary, or flow description). */
-  text: string;
+  description: string;
   evidence: Evidence[];
-  /** Normalized tokens from name and aliases (includes camelCase splits). */
+  confidence: Confidence;
+  /** Normalized tokens from the name (includes camelCase splits). */
   nameTokens: Set<string>;
-  /** Normalized tokens from text and evidence snippets. */
+  /** Normalized tokens from description, related text, and evidence snippets. */
   textTokens: Set<string>;
 }
 
-/** All loaded artifacts plus the derived search index. */
+/** Everything loaded from one `.openmind` directory, plus the derived index. */
 export interface ArtifactStore {
-  /** Directory the artifacts were loaded from, or "embedded-samples". */
-  source: string;
-  artifacts: OpenMindArtifact[];
+  /** Directory the artifacts were loaded from. */
+  dir: string;
+  manifest: Manifest;
+  metadata: Metadata;
+  glossary: GlossaryArtifact;
+  architecture: ArchitectureArtifact;
+  flows: FlowsArtifact;
+  sourceIndex: SourceIndexArtifact;
   entries: ContextEntry[];
+  /** Non-fatal citation/consistency warnings collected at load time. */
   warnings: string[];
 }

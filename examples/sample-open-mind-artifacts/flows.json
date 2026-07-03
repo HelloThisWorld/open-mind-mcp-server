@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "1.0.0",
+  "flows": [
+    {
+      "name": "Entry flow: src/routes/orders.ts",
+      "description": "Execution flow derived from the entry point in src/routes/orders.ts and the name-based call graph.",
+      "steps": [
+        {
+          "order": 1,
+          "description": "Entry point (route) declared in src/routes/orders.ts",
+          "component": "src/routes",
+          "evidence": [
+            {
+              "file": "src/routes/orders.ts",
+              "line": 9,
+              "snippet": "app.post(\"/orders\", async (body) => {"
+            }
+          ]
+        },
+        {
+          "order": 2,
+          "description": "Calls createOrder (function) defined in src/services/order-service.ts",
+          "component": "src/services",
+          "evidence": [
+            {
+              "file": "src/services/order-service.ts",
+              "line": 22,
+              "snippet": "export async function createOrder(order: NewOrder): Promise<OrderCreatedEvent> {"
+            }
+          ]
+        }
+      ],
+      "confidence": "medium"
+    },
+    {
+      "name": "Entry flow: src/server.ts",
+      "description": "Execution flow derived from the entry point in src/server.ts and the name-based call graph.",
+      "steps": [
+        {
+          "order": 1,
+          "description": "Entry point (server) declared in src/server.ts",
+          "component": "src",
+          "evidence": [
+            {
+              "file": "src/server.ts",
+              "line": 11,
+              "snippet": "app.listen(8080);"
+            }
+          ]
+        },
+        {
+          "order": 2,
+          "description": "Calls HttpApp (class) defined in src/http-app.ts",
+          "component": "src",
+          "evidence": [
+            {
+              "file": "src/http-app.ts",
+              "line": 7,
+              "snippet": "export class HttpApp {"
+            }
+          ]
+        },
+        {
+          "order": 3,
+          "description": "Calls registerOrderRoutes (function) defined in src/routes/orders.ts",
+          "component": "src/routes",
+          "evidence": [
+            {
+              "file": "src/routes/orders.ts",
+              "line": 8,
+              "snippet": "export function registerOrderRoutes(app: HttpApp): void {"
+            }
+          ]
+        }
+      ],
+      "confidence": "medium"
+    }
+  ]
+}

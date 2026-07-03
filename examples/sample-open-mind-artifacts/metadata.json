@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0.0",
+  "repository": {
+    "name": "sample-repo",
+    "root": "fixtures/sample-repo",
+    "commit": null
+  },
+  "generatedAt": "2026-07-03T00:00:00Z",
+  "summary": {
+    "filesIndexed": 12,
+    "symbolsIndexed": 20,
+    "artifactsGenerated": 5
+  }
+}

@@ -1,0 +1,195 @@
+{
+  "schemaVersion": "1.0.0",
+  "files": [
+    {
+      "path": "README.md",
+      "language": "md",
+      "symbols": []
+    },
+    {
+      "path": "docs/GLOSSARY.md",
+      "language": "md",
+      "symbols": []
+    },
+    {
+      "path": "src/events/dead-letter-queue.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "parkInDeadLetterQueue",
+          "kind": "function",
+          "line": 11,
+          "snippet": "export function parkInDeadLetterQueue(event: OrderCreatedEvent): void {"
+        },
+        {
+          "name": "listParkedEvents",
+          "kind": "function",
+          "line": 15,
+          "snippet": "export function listParkedEvents(): OrderCreatedEvent[] {"
+        }
+      ]
+    },
+    {
+      "path": "src/events/event-publisher.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "EventPublisher",
+          "kind": "class",
+          "line": 10,
+          "snippet": "export class EventPublisher {"
+        },
+        {
+          "name": "publishEvent",
+          "kind": "function",
+          "line": 14,
+          "snippet": "export async function publishEvent(event: OrderCreatedEvent): Promise<void> {"
+        },
+        {
+          "name": "tryDeliver",
+          "kind": "function",
+          "line": 25,
+          "snippet": "async function tryDeliver(event: OrderCreatedEvent, attempt: number): Promise<boolean> {"
+        },
+        {
+          "name": "wait",
+          "kind": "function",
+          "line": 30,
+          "snippet": "async function wait(ms: number): Promise<void> {"
+        }
+      ]
+    },
+    {
+      "path": "src/events/order-created.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "OrderCreatedEvent",
+          "kind": "interface",
+          "line": 4,
+          "snippet": "export interface OrderCreatedEvent {"
+        }
+      ]
+    },
+    {
+      "path": "src/events/retry-policy.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "nextRetryDelay",
+          "kind": "function",
+          "line": 9,
+          "snippet": "export function nextRetryDelay(attempt: number): number {"
+        }
+      ]
+    },
+    {
+      "path": "src/http-app.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "RouteHandler",
+          "kind": "type",
+          "line": 5,
+          "snippet": "export type RouteHandler = (body: Record<string, unknown>) => Promise<unknown>;"
+        },
+        {
+          "name": "HttpApp",
+          "kind": "class",
+          "line": 7,
+          "snippet": "export class HttpApp {"
+        }
+      ]
+    },
+    {
+      "path": "src/routes/orders.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "registerOrderRoutes",
+          "kind": "function",
+          "line": 8,
+          "snippet": "export function registerOrderRoutes(app: HttpApp): void {"
+        }
+      ]
+    },
+    {
+      "path": "src/server.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "startServer",
+          "kind": "function",
+          "line": 8,
+          "snippet": "export function startServer(): HttpApp {"
+        }
+      ]
+    },
+    {
+      "path": "src/services/notification-service.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "NotificationService",
+          "kind": "class",
+          "line": 6,
+          "snippet": "export class NotificationService {"
+        },
+        {
+          "name": "sendOrderConfirmation",
+          "kind": "function",
+          "line": 10,
+          "snippet": "export async function sendOrderConfirmation(orderId: string): Promise<boolean> {"
+        }
+      ]
+    },
+    {
+      "path": "src/services/order-service.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "NewOrder",
+          "kind": "interface",
+          "line": 11,
+          "snippet": "export interface NewOrder {"
+        },
+        {
+          "name": "OrderService",
+          "kind": "class",
+          "line": 18,
+          "snippet": "export class OrderService {"
+        },
+        {
+          "name": "createOrder",
+          "kind": "function",
+          "line": 22,
+          "snippet": "export async function createOrder(order: NewOrder): Promise<OrderCreatedEvent> {"
+        }
+      ]
+    },
+    {
+      "path": "src/services/payment-gateway.ts",
+      "language": "TypeScript",
+      "symbols": [
+        {
+          "name": "ChargeResult",
+          "kind": "interface",
+          "line": 5,
+          "snippet": "export interface ChargeResult {"
+        },
+        {
+          "name": "PaymentGateway",
+          "kind": "class",
+          "line": 10,
+          "snippet": "export class PaymentGateway {"
+        },
+        {
+          "name": "chargePayment",
+          "kind": "function",
+          "line": 14,
+          "snippet": "export async function chargePayment("
+        }
+      ]
+    }
+  ]
+}

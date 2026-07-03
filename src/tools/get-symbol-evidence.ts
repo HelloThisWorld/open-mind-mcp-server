@@ -1,98 +1,90 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { nameTokens } from "../artifacts/artifact-loader.js";
-import type { ArtifactStore, ContextEntry, Evidence } from "../artifacts/artifact-types.js";
-import { EvidenceOutputSchema, jsonToolResult } from "./shared.js";
-
-export interface SymbolEvidenceMatch {
-  name: string;
-  kind: ContextEntry["kind"];
-  artifactId: string;
-  evidence: Evidence[];
-}
+import type {
+  ArtifactStore,
+  Confidence,
+  ContextEntry,
+  Evidence,
+} from "../artifacts/artifact-types.js";
+import { ConfidenceOutputSchema, EvidenceOutputSchema, registerJsonTool } from "./shared.js";
 
 export interface SymbolEvidenceResult {
+  status: "supported" | "insufficient_evidence";
   symbol: string;
-  found: boolean;
-  matchCount: number;
-  matches: SymbolEvidenceMatch[];
-  /** Names of near-miss entries, offered only when nothing matched. */
-  suggestions: string[];
+  evidence: Evidence[];
+  confidence: Confidence;
 }
 
-function matchesSymbol(entry: ContextEntry, symbol: string, symbolTokens: string[]): boolean {
-  const normalized = symbol.trim().toLowerCase();
-  if (entry.name.toLowerCase() === normalized) {
-    return true;
-  }
-  if (entry.aliases.some((alias) => alias.toLowerCase() === normalized)) {
-    return true;
-  }
-  return symbolTokens.length > 0 && symbolTokens.every((token) => entry.nameTokens.has(token));
-}
+const MAX_EVIDENCE = 8;
+const CONFIDENCE_RANK: Record<Confidence, number> = { high: 0, medium: 1, low: 2 };
+
+/** Prefer curated glossary/architecture matches over raw index rows. */
+const TYPE_PRIORITY: Record<ContextEntry["type"], number> = {
+  glossary: 0,
+  architecture: 1,
+  source: 2,
+  flow: 3,
+};
 
 export function getSymbolEvidence(store: ArtifactStore, symbol: string): SymbolEvidenceResult {
-  // Tokenize like an entry name (camelCase-aware) so "OrderService" can
-  // still suggest OrderApi and InventoryService via its parts.
-  const symbolTokens = [...nameTokens(symbol)];
-  const matches = store.entries
-    .filter((entry) => matchesSymbol(entry, symbol, symbolTokens))
-    .map((entry) => ({
-      name: entry.name,
-      kind: entry.kind,
-      artifactId: entry.artifactId,
-      evidence: entry.evidence,
-    }));
+  const normalized = symbol.trim().toLowerCase();
 
-  let suggestions: string[] = [];
-  if (matches.length === 0 && symbolTokens.length > 0) {
-    suggestions = store.entries
-      .map((entry) => ({
-        name: entry.name,
-        shared: symbolTokens.filter((token) => entry.nameTokens.has(token)).length,
-      }))
-      .filter(({ shared }) => shared > 0)
-      .sort((a, b) => b.shared - a.shared || a.name.localeCompare(b.name))
-      .slice(0, 5)
-      .map(({ name }) => name);
+  const matches = store.entries
+    .filter((entry) => entry.name.toLowerCase() === normalized)
+    .sort((a, b) => TYPE_PRIORITY[a.type] - TYPE_PRIORITY[b.type]);
+
+  if (matches.length === 0) {
+    // Honest miss: no invented evidence, lowest confidence.
+    return { status: "insufficient_evidence", symbol, evidence: [], confidence: "low" };
   }
 
-  return {
-    symbol,
-    found: matches.length > 0,
-    matchCount: matches.length,
-    matches,
-    suggestions,
-  };
+  const seen = new Set<string>();
+  const evidence: Evidence[] = [];
+  for (const match of matches) {
+    for (const item of match.evidence) {
+      const key = `${item.file}:${item.line}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        evidence.push(item);
+      }
+      if (evidence.length >= MAX_EVIDENCE) {
+        break;
+      }
+    }
+    if (evidence.length >= MAX_EVIDENCE) {
+      break;
+    }
+  }
+
+  // The strongest matched entry determines the answer's confidence.
+  const confidence = matches
+    .map((match) => match.confidence)
+    .sort((a, b) => CONFIDENCE_RANK[a] - CONFIDENCE_RANK[b])[0]!;
+
+  return { status: "supported", symbol, evidence, confidence };
 }
 
 const outputSchema = {
+  status: z.enum(["supported", "insufficient_evidence"]),
   symbol: z.string(),
-  found: z.boolean(),
-  matchCount: z.number().int(),
-  matches: z.array(
-    z.object({
-      name: z.string(),
-      kind: z.enum(["glossary_term", "architecture_component", "flow"]),
-      artifactId: z.string(),
-      evidence: z.array(EvidenceOutputSchema),
-    }),
-  ),
-  suggestions: z.array(z.string()),
+  evidence: z.array(EvidenceOutputSchema),
+  confidence: ConfidenceOutputSchema,
 };
 
 export function registerGetSymbolEvidence(server: McpServer, store: ArtifactStore): void {
-  server.registerTool(
+  registerJsonTool(
+    server,
+    store,
     "get_symbol_evidence",
     {
       title: "Get evidence for a symbol or term",
       description:
-        "Look up a symbol, term, or component name and return its source evidence: file path, line range, verbatim snippet, and extraction confidence. Returns found=false with suggestions when the symbol is not covered by the loaded artifacts.",
+        "Look up a symbol, glossary term, component, or flow by exact name (case-insensitive) and return its file:line evidence with verbatim snippets. Returns status=insufficient_evidence with empty evidence when the loaded artifacts do not cover the symbol — never an invented citation.",
       inputSchema: {
         symbol: z.string().min(1).describe("Symbol or term to look up, e.g. 'RetryPolicy'"),
       },
       outputSchema,
     },
-    async ({ symbol }) => jsonToolResult(getSymbolEvidence(store, symbol)),
+    ({ symbol }: { symbol: string }) => getSymbolEvidence(store, symbol),
   );
 }

@@ -1,157 +1,171 @@
 # open-mind-mcp-server
 
-**An MCP server that gives AI agents verification-first, source-traceable codebase context — every answer backed by `file:line` evidence, and claims the sources can't back are rejected, not improvised.**
+**The MCP integration layer for [Open Mind](https://github.com/HelloThisWorld/open-mind): it loads Open Mind's verification-first codebase artifacts and exposes them to AI agents as tools — every answer backed by `file:line` evidence, and claims the sources can't back are rejected, not improvised.**
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-official%20TypeScript%20SDK-6E56CF)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518.17-339933?logo=node.js&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-40%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-44%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 ```
-Agent: validate_claim_against_sources
-       { "claim": "The PaymentGateway writes card numbers to Postgres." }
+Agent:  validate_claim_against_sources
+        { "claim": "The PaymentGateway writes cardholder data to Postgres." }
 
-Server: { "verdict": "unsupported",
-          "reasoning": "The artifacts describe PaymentGateway but never mention:
-                        writes, card, numbers, Postgres. ..." }
+Server: { "status": "unsupported",
+          "matchedTerms": ["PaymentGateway"],
+          "evidence": [],
+          "reason": "The artifacts describe PaymentGateway but never mention:
+                     writes, cardholder, data, Postgres. ..." }
 ```
 
 No API keys. No network. `npm install && npm run demo` and you'll see all five tools answer — and refuse to answer — from bundled sample artifacts.
 
 ---
 
-## Why AI agents need source-traceable context
+## What this is (and is not)
+
+This project is an **optional integration layer** for Open Mind:
+
+- It does **not** replace Open Mind, and it does **not** analyze repositories itself.
+- It loads the `.openmind` artifact directory that Open Mind generates and exposes it as five MCP tools.
+- Open Mind runs independently and never requires this server.
+- This server runs independently too: it ships with sample artifacts (real Open Mind output, checked in) so the demo and tests work standalone.
+
+The integration boundary between the two projects is deliberately narrow: **`manifest.json` plus the versioned artifact schema** (currently `1.0.0`). This server never imports Open Mind's internals.
+
+```
+Source Code Repository
+        │
+        ▼
+   Open Mind  ──────────────  verification-first analysis (Python, standalone)
+        │
+        ▼
+ .openmind artifacts  ──────  manifest.json + glossary / architecture /
+        │                     flows / source-index (file:line evidence)
+        ▼
+ open-mind-mcp-server  ─────  this repository (TypeScript, standalone)
+        │
+        ▼
+ Claude / Cursor / AI Agent   five MCP tools over stdio, structured JSON
+```
+
+## Why agents need this
 
 LLM agents working on codebases fail in a predictable way: they answer fluently whether or not they actually know. An agent that "remembers" a retry policy that doesn't exist will confidently build on it, and the error surfaces three steps later as broken code or a wrong architectural decision.
 
-[Open Mind](#how-it-connects-open-mind-to-mcp-agents) attacks this at the source: it generates **deterministic knowledge artifacts** from codebases — glossaries, architecture summaries, flow maps — where every statement carries `file:line` evidence with a verbatim snippet and a confidence score.
-
-This server makes those artifacts usable by agents, with the same discipline enforced at the tool boundary:
+Open Mind attacks this at the source: it generates **deterministic artifacts** from repositories — a verbatim glossary, architecture components, entry-point flows, a source symbol index — where every statement carries `file:line` evidence with a verbatim snippet and a confidence level. This server enforces the same discipline at the tool boundary:
 
 - **Evidence over fluency.** Every factual output cites `file:line` evidence. Explanations are served verbatim from artifacts, never generated.
-- **Refusal is a feature.** Claims the sources can't back return `unsupported` or `insufficient_evidence` — with the missing terms named, so the agent knows *what* it couldn't verify.
-- **Machine-readable everything.** All tool outputs are structured JSON with declared MCP output schemas, designed for agent consumption, not just human reading.
-
-## How it connects Open Mind to MCP agents
-
-Open Mind is an LLM-powered code intelligence tool that turns codebases into source-traceable knowledge artifacts. This repository is the bridge between those artifacts and any [Model Context Protocol](https://modelcontextprotocol.io) client — Claude Code, Claude Desktop, or a custom agent loop.
-
-```
-┌─────────────┐
-│  Open Mind  │  LLM-powered code intelligence
-└──────┬──────┘
-       │  deterministic artifacts with file:line evidence
-       │  (glossary.json, architecture.json, flow-maps.json)
-       ▼
-┌──────────────────────┐
-│ open-mind-mcp-server │  ◀── this repository
-└──────┬───────────────┘
-       │  five MCP tools over stdio, structured JSON in/out
-       ▼
-┌────────────────────────────────┐
-│ AI agents                      │
-│ (Claude Code, Claude Desktop,  │
-│  any MCP-compatible client)    │
-└──────┬─────────────────────────┘
-       │  cited, verifiable answers
-       ▼
-┌───────────────────────────────────┐
-│ agent-skill-verification-template │
-│ downstream skill outputs checked  │
-│ against the same source evidence  │
-└───────────────────────────────────┘
-```
-
-The server loads artifact JSON files at startup, validates them twice (structural schema + citation policy — no artifact is served unless every entry carries a usable relative-path `file:line` citation), builds a normalized search index, and exposes five tools.
+- **Refusal is a feature.** Unknown symbols, unknown components, and unbackable claims return `insufficient_evidence` or `unsupported` — with the missing terms named, so the agent knows *what* it couldn't verify.
+- **Machine-readable everything.** All tool outputs are structured JSON with declared MCP output schemas.
+- **Deterministic.** The same artifact set and the same input produce the same output, byte for byte. There's a test for it.
 
 ## Tools
 
 | Tool | Input | Output |
 |---|---|---|
-| `list_available_artifacts` | — | Loaded artifacts with type, source repo, and entry counts |
-| `search_codebase_context` | `query` | Ranked context entries, each with `file:line` evidence |
-| `get_symbol_evidence` | `symbol` | Evidence records: file path, line range, snippet, confidence — or `found: false` with suggestions |
-| `explain_architecture_component` | `component` | Verbatim artifact-grounded explanation with responsibilities, dependencies, related flows, evidence |
-| `validate_claim_against_sources` | `claim` | `supported` \| `unsupported` \| `insufficient_evidence`, with citations when supported |
+| `list_available_artifacts` | `{}` | Loaded artifact types, backing files, entry counts, repository name + commit |
+| `search_codebase_context` | `query`, `limit?` | Ranked glossary/architecture/flow/source entries with `file:line` evidence, or `no_results` |
+| `get_symbol_evidence` | `symbol` | `supported` with evidence records, or `insufficient_evidence` with empty evidence |
+| `explain_architecture_component` | `component` | `supported` with the verbatim description, responsibilities, evidence — or `insufficient_evidence` naming the components that ARE described |
+| `validate_claim_against_sources` | `claim` | `supported` \| `unsupported` \| `insufficient_evidence`, with matched terms, citations, and a reason |
 
-## Sample inputs and outputs
+## Example tool outputs
 
 Real output from `npm run demo` (trimmed). More in [examples/demo-queries.md](examples/demo-queries.md).
 
-**Looking up a symbol** — `get_symbol_evidence { "symbol": "RetryPolicy" }`:
+**`list_available_artifacts {}`**:
 
 ```json
 {
-  "symbol": "RetryPolicy",
-  "found": true,
-  "matchCount": 1,
-  "matches": [
-    {
-      "name": "RetryPolicy",
-      "kind": "glossary_term",
-      "artifactId": "glossary-acme-orders",
-      "evidence": [
-        {
-          "filePath": "src/webhooks/retry-policy.ts",
-          "startLine": 6,
-          "endLine": 11,
-          "snippet": "export const RETRY_DELAYS_MS = [1_000, 4_000, 16_000, 64_000, 256_000];",
-          "confidence": 0.92
-        }
-      ]
-    }
+  "status": "ok",
+  "artifacts": [
+    { "type": "glossary", "file": "glossary.json", "entryCount": 10 },
+    { "type": "architecture", "file": "architecture.json", "entryCount": 4 },
+    { "type": "flows", "file": "flows.json", "entryCount": 2 },
+    { "type": "source-index", "file": "source-index.json", "entryCount": 12 }
   ],
-  "suggestions": []
+  "repository": { "name": "sample-repo", "commit": null }
 }
 ```
 
-**A claim the sources support** — `validate_claim_against_sources { "claim": "The WebhookDispatcher retries failed deliveries with exponential backoff." }`:
+**`get_symbol_evidence { "symbol": "RetryPolicy" }`**:
 
 ```json
 {
-  "verdict": "supported",
-  "termCoverage": 1,
-  "relatedEntries": ["webhook_delivery_flow", "WebhookDispatcher", "RetryPolicy"],
+  "status": "supported",
+  "symbol": "RetryPolicy",
   "evidence": [
     {
-      "filePath": "src/webhooks/webhook-dispatcher.ts",
-      "startLine": 18,
-      "endLine": 25,
-      "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}",
-      "confidence": 0.94,
-      "citedFor": "WebhookDispatcher"
+      "file": "docs/GLOSSARY.md",
+      "line": 11,
+      "snippet": "- **RetryPolicy**: The exponential backoff schedule for failed event deliveries: attempts wait 1s, 4s, 16s, 64s, then 256s before the event is parked in the dead letter queue (DLQ)."
     }
   ],
-  "reasoning": "6 of 6 claim terms appear in artifacts describing webhook_delivery_flow, WebhookDispatcher, RetryPolicy. See the cited file:line evidence."
+  "confidence": "high"
 }
 ```
 
-**A claim they don't** — `validate_claim_against_sources { "claim": "The PaymentGateway writes card numbers to Postgres." }`:
+**`validate_claim_against_sources`** — a claim the sources support:
 
 ```json
 {
-  "verdict": "unsupported",
-  "termCoverage": 0.2,
-  "matchedTerms": ["PaymentGateway"],
-  "missingTerms": ["writes", "card", "numbers", "Postgres"],
-  "evidence": [],
-  "reasoning": "The artifacts describe PaymentGateway but never mention: writes, card, numbers, Postgres. The loaded sources do not support this claim."
+  "status": "supported",
+  "claim": "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue.",
+  "matchedTerms": ["EventPublisher", "retries", "failed", "deliveries", "parks", "exhausted", "events", "dead", "letter", "queue"],
+  "evidence": [
+    { "file": "docs/GLOSSARY.md", "line": 8, "snippet": "- **EventPublisher**: Delivers domain events to subscribers with at-least-once semantics; ..." }
+  ],
+  "reason": "10 of 10 claim terms appear in artifacts describing EventPublisher, RetryPolicy, parkInDeadLetterQueue. See the cited file:line evidence.",
+  "confidence": "high"
 }
 ```
 
-**A claim outside the sources entirely** returns `"verdict": "insufficient_evidence"` — the server distinguishes *"the sources contradict-or-omit this"* from *"the sources don't cover this subject at all."*
+— and one they don't:
+
+```json
+{
+  "status": "unsupported",
+  "claim": "The PaymentGateway writes cardholder data to Postgres.",
+  "matchedTerms": ["PaymentGateway"],
+  "evidence": [],
+  "reason": "The artifacts describe PaymentGateway but never mention: writes, cardholder, data, Postgres. The loaded sources do not support this claim.",
+  "confidence": "medium"
+}
+```
+
+A claim outside the sources entirely returns `"status": "insufficient_evidence"` — the server distinguishes *"the sources describe this subject but not this behavior"* from *"the sources don't cover this subject at all."*
 
 ## Quickstart
 
+### Option 1: Use bundled sample artifacts
+
 ```bash
-git clone <this-repo>
-cd open-mind-mcp-server
 npm install
-npm run build     # compile TypeScript to dist/
-npm test          # 40 tests incl. an in-memory MCP client round-trip
-npm run demo      # run all five tools offline against the sample artifacts
+npm run build
+npm test
+npm run demo
 ```
+
+The bundled samples in [examples/sample-open-mind-artifacts/](examples/sample-open-mind-artifacts/) are real Open Mind output, generated from Open Mind's fixture repository (a tiny order-processing service).
+
+### Option 2: Use real Open Mind artifacts
+
+```bash
+cd ../open-mind
+npm install        # optional; the npm scripts just wrap Python
+npm run analyze -- --repo ./fixtures/sample-repo --output ./.openmind
+# equivalently: python -m openmind.artifacts --repo ./fixtures/sample-repo --output ./.openmind
+
+cd ../open-mind-mcp-server
+npm install
+npm run demo -- --artifacts ../open-mind/.openmind
+# or the shortcut, which prints setup instructions if the artifacts are missing:
+npm run demo:openmind
+```
+
+Point `--repo` at any local repository to serve artifacts for your own codebase.
 
 ### Use it from Claude Code
 
@@ -166,7 +180,10 @@ claude mcp add open-mind -- node /absolute/path/to/open-mind-mcp-server/dist/ser
   "mcpServers": {
     "open-mind": {
       "command": "node",
-      "args": ["/absolute/path/to/open-mind-mcp-server/dist/server.js"]
+      "args": ["/absolute/path/to/open-mind-mcp-server/dist/server.js"],
+      "env": {
+        "OPEN_MIND_ARTIFACTS_DIR": "/absolute/path/to/your/.openmind"
+      }
     }
   }
 }
@@ -178,73 +195,91 @@ claude mcp add open-mind -- node /absolute/path/to/open-mind-mcp-server/dist/ser
 npx @modelcontextprotocol/inspector node dist/server.js
 ```
 
-### Point it at your own artifacts
-
-By default the server loads the bundled samples from `examples/sample-open-mind-artifacts/`. To serve real Open Mind output, set:
+## Configuration
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `OPEN_MIND_ARTIFACTS_DIR` | bundled samples | Directory scanned for `*.json` artifacts |
+| `OPEN_MIND_ARTIFACTS_DIR` | bundled samples | `.openmind` directory to load (must contain `manifest.json`) |
+| `OPEN_MIND_SOURCE_ROOT` | unset | Root of the analyzed source tree; when set, citations are verified against the real files at load time (warnings only) |
 | `OPEN_MIND_MAX_RESULTS` | `5` | Default result cap for `search_codebase_context` |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` (JSON logs on stderr) |
 
-Artifacts that fail schema validation or citation policy (absolute paths, missing snippets, bad line ranges, out-of-range confidence) are rejected at load time with structured warnings — the server never serves uncited statements.
+If the configured directory can't be loaded, the server logs a structured warning and falls back to the bundled samples, so zero-config startup always works. A wrong schema version fails loudly instead: artifacts written under a `2.x` schema are rejected with a clear error.
 
-## Design principles
+## The artifact contract
 
-1. **Evidence over fluency.** Tools return artifact content and citations; they never compose new prose about the codebase.
-2. **File:line citations for factual claims.** `Evidence = { filePath, startLine, endLine?, snippet, confidence }`, enforced by a dedicated citation validator at load time.
-3. **Unsupported means unsupported.** The claim validator returns three honest verdicts and never returns `supported` without attached evidence (there's a test for exactly that).
-4. **Don't invent architecture.** Unknown components return `found: false` plus the list of components the artifacts *do* describe.
-5. **Structured and machine-readable.** Every tool declares an MCP output schema and returns `structuredContent` alongside a JSON text block for text-only clients.
+The server reads a `.openmind` directory in **schema version 1.x**:
+
+```
+.openmind/
+  manifest.json        generator, timestamp, repository { name, root, commit }, artifact file map
+  metadata.json        summary counts
+  glossary.json        [{ term, kind, description, evidence[], confidence }]
+  architecture.json    [{ name, kind, description, responsibilities[], evidence[], confidence }]
+  flows.json           [{ name, description, steps[{ order, description, component, evidence[] }], confidence }]
+  source-index.json    [{ path, language, symbols[{ name, kind, line, snippet }] }]
+```
+
+Every `evidence` record is `{ file, line, snippet }` with a repository-relative path; every entry carries a `confidence` of `high` / `medium` / `low`. Validation happens at load time in three layers: zod structural schemas, a schema-version gate (`1.x` accepted, other majors rejected), and a citation policy (relative traversal-free paths; optional verification against the real source tree via `OPEN_MIND_SOURCE_ROOT`).
+
+## Telemetry
+
+Structured JSON logs go to stderr (stdout belongs to the MCP transport). Every tool call logs:
+
+```json
+{"time":"...","level":"info","event":"tool_call","tool_name":"validate_claim_against_sources","artifacts_dir":"...","repository_name":"sample-repo","status":"unsupported"}
+```
+
+Failures add `failure_reason`. Artifact loading logs `artifacts_loaded` / `artifact_citation_warning` / `artifacts_fallback_to_samples` events with the same fields.
 
 ## Project structure
 
 ```
 src/
-├── server.ts                        # MCP wiring (stdio transport, tool registration)
+├── server.ts                        # MCP wiring (stdio transport, tool registration, sample fallback)
 ├── config.ts                        # env-driven config, offline defaults
+├── demo.ts                          # offline demo runner (--artifacts <dir>, --openmind)
 ├── artifacts/
-│   ├── artifact-types.ts            # zod schemas: evidence, glossary, architecture, flow maps
-│   ├── artifact-loader.ts           # load + validate artifacts, build the search index
-│   └── sample-artifacts.ts          # embedded fallback copies of the demo artifacts
-├── tools/                           # one file per MCP tool (pure logic + registration)
+│   ├── artifact-types.ts            # zod schemas for the 1.x artifact contract + the search index types
+│   └── artifact-loader.ts           # manifest-driven loading, version gate, index building
+├── tools/                           # one file per MCP tool (pure logic + registration + telemetry)
 ├── validation/
-│   ├── citation-validator.ts        # citation policy: relative paths, sane line ranges, ...
+│   ├── citation-validator.ts        # citation policy + optional verification against local sources
 │   └── claim-validator.ts           # deterministic supported/unsupported/insufficient logic
 └── telemetry/logger.ts              # JSON logs to stderr (stdout belongs to MCP)
 examples/
-├── sample-open-mind-artifacts/      # the demo artifact JSON files
+├── sample-open-mind-artifacts/      # real Open Mind output from its fixture repo (the offline demo data)
 └── demo-queries.md                  # copy-paste tool calls with expected outputs
-tests/                               # vitest: loader, citation policy, tools, MCP round-trip
+tests/                               # vitest: loader, citation policy, tools, determinism, MCP round-trip
 ```
 
-## Limitations (what's demo-level)
+## Limitations (MVP scope)
 
-Honest scope notes — this is a credible MVP, not a production verification system:
-
-- **The sample artifacts are fictional.** They describe `acme-orders`, an invented order-processing service, and were hand-written in Open Mind's output format. They demonstrate the contract, not a real analysis.
-- **Claim validation is lexical, not semantic.** Verdicts come from deterministic term-coverage scoring against candidate entries. It cannot detect negation ("never retries" vs "retries") or paraphrase; a real deployment would layer NLI/entailment checking behind the same tool contract.
-- **Search is keyword scoring, not embeddings.** Deliberate for the demo: deterministic, offline, zero dependencies.
-- **Citations are validated for shape, not existence.** The server checks citation structure and policy; it does not open the cited files (the analyzed repo isn't present at serve time).
+- **Reads pre-generated artifacts.** It does not run Open Mind analysis itself; regenerate artifacts with Open Mind when the code changes.
+- **Read-only by default.** It does not execute shell commands and does not access files outside the configured artifact directory (plus, optionally, read-only citation checks under `OPEN_MIND_SOURCE_ROOT`).
+- **Claim validation is lexical, not semantic.** Verdicts come from deterministic term-coverage scoring. It cannot detect negation — the sample glossary says the PaymentGateway "*never* stores raw card numbers", and a claim that it "stores raw card numbers" would still match those words. A real deployment would layer NLI/entailment checking behind the same tool contract.
+- **Search is keyword scoring, not embeddings.** Deliberate for the demo: deterministic, offline, zero heavy dependencies.
+- **Citations are verified only when sources are present.** Without `OPEN_MIND_SOURCE_ROOT`, citation checks are shape-only (the analyzed repo usually isn't present at serve time).
 
 ## Roadmap
 
-- [ ] `verify_citation` tool: re-read cited files at serve time and diff snippets against the current working tree
-- [ ] Embedding-based retrieval behind the same tool contract (optional, local models only)
-- [ ] Entailment-based claim checking with the lexical validator as a fast pre-filter
-- [ ] Artifact freshness metadata: flag evidence whose source files changed since generation
-- [ ] MCP resources exposing raw artifacts alongside the tools
+- [ ] Real MCP stdio server registration examples for more clients (Cursor config example)
+- [ ] A published artifact-schema package shared by generator and consumer
+- [ ] Richer semantic claim validation (entailment behind the same tool contract)
+- [ ] Optional `refresh_artifacts` tool that shells out to Open Mind on demand
+- [ ] Integration with [agent-skill-verification-template](https://github.com/HelloThisWorld/agent-skill-verification-template) to eval the tool surface
+- [ ] OpenTelemetry metrics/traces behind the existing structured-log fields
 
 ## Development
 
 ```bash
-npm run dev    # run the server from source (tsx, stdio)
-npm test       # vitest
-npm run build  # tsc → dist/
+npm run dev      # run the server from source (tsx, stdio)
+npm test         # vitest (loader, validators, tools, MCP round-trip, determinism)
+npm run build    # tsc → dist/
+npm run clean    # remove dist/
 ```
 
-CI runs install → build → test → demo on Node 20 and 22 ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+CI runs install → build → test → demo on Node 20 and 22 using only the bundled sample artifacts — no Open Mind checkout required ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 
 ## License
 

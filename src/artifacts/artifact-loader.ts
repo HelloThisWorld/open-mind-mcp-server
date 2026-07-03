@@ -1,22 +1,42 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ZodType } from "zod";
 import {
-  ArtifactSchema,
+  ArchitectureArtifactSchema,
+  FlowsArtifactSchema,
+  GlossaryArtifactSchema,
+  ManifestSchema,
+  MetadataSchema,
+  SourceIndexArtifactSchema,
+  SUPPORTED_SCHEMA_MAJOR,
   type ArtifactStore,
   type ContextEntry,
-  type OpenMindArtifact,
+  type Evidence,
 } from "./artifact-types.js";
-import { sampleArtifacts } from "./sample-artifacts.js";
-import { validateArtifactCitations } from "../validation/citation-validator.js";
+import { validateStoreCitations } from "../validation/citation-validator.js";
 import { logger } from "../telemetry/logger.js";
 
 /**
- * Loads Open Mind artifacts from disk, validates them (structure and
- * citation policy), and builds the normalized ContextEntry index that all
- * tools query. Invalid artifacts are rejected with a warning rather than
- * partially loaded, so tools never serve uncited statements.
+ * Loads a `.openmind` artifact directory produced by Open Mind:
+ * reads manifest.json, checks the schema version, loads every referenced
+ * artifact file, validates them structurally, and builds the normalized
+ * ContextEntry index that all tools query.
+ *
+ * Missing or malformed required files fail with a clear ArtifactLoadError;
+ * citation checks against local sources only ever produce warnings.
  */
 
+/** A required artifact input is missing, unreadable, or invalid. */
+export class ArtifactLoadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ArtifactLoadError";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tokenization (shared by the loader index and the claim validator)
+// ---------------------------------------------------------------------------
 const STOPWORDS = new Set([
   "the", "a", "an", "and", "or", "of", "to", "in", "on", "with", "for", "is",
   "are", "was", "were", "be", "been", "being", "it", "its", "this", "that",
@@ -26,7 +46,7 @@ const STOPWORDS = new Set([
   "before", "after", "over", "under", "between",
 ]);
 
-/** Naive singularization so "retries" matches "retry" and "images" matches "image". */
+/** Naive singularization so "retries" matches "retry" and "orders" matches "order". */
 function normalizeToken(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) {
     return `${word.slice(0, -3)}y`;
@@ -62,147 +82,211 @@ export function tokenize(text: string): string[] {
   return tokenizeTerms(text).map(({ token }) => token);
 }
 
-/** Tokens for an entry name and its aliases, including camelCase splits. */
-export function nameTokens(name: string, aliases: string[] = []): Set<string> {
+/** Tokens for an entry name, including camelCase splits. */
+export function nameTokens(name: string): Set<string> {
   const camelSplit = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  const parts = [name, camelSplit, ...aliases];
-  return new Set(parts.flatMap((part) => tokenize(part)));
+  return new Set([name, camelSplit].flatMap((part) => tokenize(part)));
 }
 
-/** Flatten artifacts into the searchable index used by every tool. */
-export function buildContextEntries(artifacts: OpenMindArtifact[]): ContextEntry[] {
-  const entries: ContextEntry[] = [];
-  for (const artifact of artifacts) {
-    if (artifact.type === "glossary") {
-      for (const entry of artifact.entries) {
-        entries.push(makeEntry(artifact, "glossary_term", entry.term, entry.aliases, entry.definition, entry.evidence));
-      }
-    } else if (artifact.type === "architecture") {
-      for (const component of artifact.components) {
-        const text = [component.summary, ...component.responsibilities].join(" ");
-        entries.push(makeEntry(artifact, "architecture_component", component.name, [], text, component.evidence));
-      }
-    } else {
-      for (const flow of artifact.flows) {
-        const text = [flow.summary, ...flow.steps.map((step) => step.description)].join(" ");
-        const evidence = flow.steps.flatMap((step) => step.evidence);
-        entries.push(makeEntry(artifact, "flow", flow.name, [], text, evidence));
-      }
-    }
+// ---------------------------------------------------------------------------
+// Schema version gate
+// ---------------------------------------------------------------------------
+function assertSupportedSchemaVersion(version: string, file: string): void {
+  const major = Number.parseInt(version.split(".")[0] ?? "", 10);
+  if (!Number.isInteger(major)) {
+    throw new ArtifactLoadError(
+      `${file}: schemaVersion "${version}" is not a valid semantic version.`,
+    );
   }
-  return entries;
+  if (major !== SUPPORTED_SCHEMA_MAJOR) {
+    throw new ArtifactLoadError(
+      `${file}: unsupported artifact schema version "${version}". ` +
+        `This server supports schema version ${SUPPORTED_SCHEMA_MAJOR}.x; ` +
+        `regenerate the artifacts with a matching Open Mind release.`,
+    );
+  }
 }
 
+// ---------------------------------------------------------------------------
+// File loading
+// ---------------------------------------------------------------------------
+function loadJsonFile<T>(dir: string, file: string, schema: ZodType<T>): T {
+  const path = join(dir, file);
+  if (!existsSync(path)) {
+    throw new ArtifactLoadError(
+      `Artifact file referenced by manifest.json is missing: ${file} (expected at ${path}).`,
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ArtifactLoadError(`${file}: invalid JSON (${(error as Error).message}).`);
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    const detail = first ? `${first.path.join(".")}: ${first.message}` : "unknown issue";
+    throw new ArtifactLoadError(`${file}: does not match the artifact schema (${detail}).`);
+  }
+  return parsed.data;
+}
+
+// ---------------------------------------------------------------------------
+// Index building
+// ---------------------------------------------------------------------------
 function makeEntry(
-  artifact: OpenMindArtifact,
-  kind: ContextEntry["kind"],
+  type: ContextEntry["type"],
   name: string,
-  aliases: string[],
-  text: string,
-  evidence: ContextEntry["evidence"],
+  description: string,
+  evidence: Evidence[],
+  confidence: ContextEntry["confidence"],
+  extraText = "",
 ): ContextEntry {
   const snippetText = evidence.map((item) => item.snippet).join(" ");
   return {
-    artifactId: artifact.id,
-    artifactType: artifact.type,
-    kind,
+    type,
     name,
-    aliases,
-    text,
+    description,
     evidence,
-    nameTokens: nameTokens(name, aliases),
-    textTokens: new Set(tokenize(`${text} ${snippetText}`)),
+    confidence,
+    nameTokens: nameTokens(name),
+    textTokens: new Set(tokenize(`${description} ${extraText} ${snippetText}`)),
   };
 }
 
-export interface DirectoryLoadResult {
-  artifacts: OpenMindArtifact[];
-  warnings: string[];
-}
+/** Flatten the loaded artifacts into the searchable index used by every tool. */
+export function buildContextEntries(
+  artifacts: Pick<ArtifactStore, "glossary" | "architecture" | "flows" | "sourceIndex">,
+): ContextEntry[] {
+  const entries: ContextEntry[] = [];
 
-/**
- * Read every *.json file in a directory as one artifact. Files that fail
- * JSON parsing, schema validation, or citation policy are skipped and
- * reported as warnings.
- */
-export function loadArtifactsFromDir(dir: string): DirectoryLoadResult {
-  const artifacts: OpenMindArtifact[] = [];
-  const warnings: string[] = [];
-  const seenIds = new Set<string>();
+  for (const entry of artifacts.glossary.entries) {
+    entries.push(
+      makeEntry("glossary", entry.term, entry.description, entry.evidence, entry.confidence),
+    );
+  }
 
-  const files = readdirSync(dir)
-    .filter((file) => file.toLowerCase().endsWith(".json"))
-    .sort();
+  for (const component of artifacts.architecture.components) {
+    entries.push(
+      makeEntry(
+        "architecture",
+        component.name,
+        component.description,
+        component.evidence,
+        component.confidence,
+        component.responsibilities.join(" "),
+      ),
+    );
+  }
 
-  for (const file of files) {
-    const filePath = join(dir, file);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(readFileSync(filePath, "utf8"));
-    } catch (error) {
-      warnings.push(`${file}: invalid JSON (${(error as Error).message})`);
-      continue;
-    }
+  for (const flow of artifacts.flows.flows) {
+    const evidence = flow.steps.flatMap((step) => step.evidence);
+    const stepText = flow.steps.map((step) => step.description).join(" ");
+    entries.push(
+      makeEntry("flow", flow.name, flow.description, evidence, flow.confidence, stepText),
+    );
+  }
 
-    const parsed = ArtifactSchema.safeParse(raw);
-    if (!parsed.success) {
-      const first = parsed.error.issues[0];
-      const detail = first ? `${first.path.join(".")}: ${first.message}` : "unknown issue";
-      warnings.push(`${file}: does not match the artifact schema (${detail})`);
-      continue;
-    }
-
-    const citationIssues = validateArtifactCitations(parsed.data);
-    if (citationIssues.length > 0) {
-      const first = citationIssues[0];
-      warnings.push(
-        `${file}: rejected by citation policy (${citationIssues.length} issue(s); first: ${first?.location}: ${first?.message})`,
+  for (const file of artifacts.sourceIndex.files) {
+    for (const symbol of file.symbols) {
+      entries.push(
+        makeEntry(
+          "source",
+          symbol.name,
+          `${symbol.kind} defined in ${file.path}`,
+          [{ file: file.path, line: symbol.line, snippet: symbol.snippet }],
+          // the source index is a deterministic fact table, not a heuristic
+          "high",
+          file.path.replace(/[/.]/g, " "),
+        ),
       );
-      continue;
     }
-
-    if (seenIds.has(parsed.data.id)) {
-      warnings.push(`${file}: duplicate artifact id "${parsed.data.id}", skipped`);
-      continue;
-    }
-
-    seenIds.add(parsed.data.id);
-    artifacts.push(parsed.data);
   }
 
-  return { artifacts, warnings };
+  return entries;
+}
+
+// ---------------------------------------------------------------------------
+// Store loading
+// ---------------------------------------------------------------------------
+export interface LoadOptions {
+  /**
+   * Optional root of the analyzed source tree. When set, citations are
+   * verified against the real files (existence + line range) and any
+   * mismatch is reported as a warning — never a load failure.
+   */
+  sourceRoot?: string;
 }
 
 /**
- * Load artifacts from a directory, falling back to the embedded samples when
- * the directory is missing or contains no valid artifacts. Never throws:
- * the server always starts with a usable store.
+ * Load a `.openmind` artifact directory. Throws ArtifactLoadError with an
+ * actionable message when the directory, manifest, or any referenced
+ * artifact file is missing or invalid.
  */
-export function loadArtifacts(dir: string): ArtifactStore {
-  let artifacts: OpenMindArtifact[] = [];
-  const warnings: string[] = [];
-  let source = dir;
-
-  if (existsSync(dir)) {
-    const result = loadArtifactsFromDir(dir);
-    artifacts = result.artifacts;
-    warnings.push(...result.warnings);
-    if (artifacts.length === 0) {
-      warnings.push(`No valid artifacts in ${dir}; falling back to embedded sample artifacts.`);
-    }
-  } else {
-    warnings.push(`Artifacts directory not found: ${dir}; falling back to embedded sample artifacts.`);
+export function loadArtifactStore(dir: string, options: LoadOptions = {}): ArtifactStore {
+  if (!existsSync(dir)) {
+    throw new ArtifactLoadError(
+      `Artifacts directory not found: ${dir}. ` +
+        `Run Open Mind first (npm run analyze -- --repo <repo> --output <dir>) ` +
+        `or point the server at a directory containing manifest.json.`,
+    );
+  }
+  if (!existsSync(join(dir, "manifest.json"))) {
+    throw new ArtifactLoadError(
+      `manifest.json not found in ${dir}. ` +
+        `The artifacts directory must contain the manifest written by Open Mind ` +
+        `(schema version ${SUPPORTED_SCHEMA_MAJOR}.x).`,
+    );
   }
 
-  if (artifacts.length === 0) {
-    artifacts = sampleArtifacts;
-    source = "embedded-samples";
+  const manifest = loadJsonFile(dir, "manifest.json", ManifestSchema);
+  assertSupportedSchemaVersion(manifest.schemaVersion, "manifest.json");
+
+  const files = manifest.artifacts;
+  const metadata = loadJsonFile(dir, files.metadata, MetadataSchema);
+  const glossary = loadJsonFile(dir, files.glossary, GlossaryArtifactSchema);
+  const architecture = loadJsonFile(dir, files.architecture, ArchitectureArtifactSchema);
+  const flows = loadJsonFile(dir, files.flows, FlowsArtifactSchema);
+  const sourceIndex = loadJsonFile(dir, files.sourceIndex, SourceIndexArtifactSchema);
+
+  for (const [file, version] of [
+    [files.metadata, metadata.schemaVersion],
+    [files.glossary, glossary.schemaVersion],
+    [files.architecture, architecture.schemaVersion],
+    [files.flows, flows.schemaVersion],
+    [files.sourceIndex, sourceIndex.schemaVersion],
+  ] as Array<[string, string]>) {
+    assertSupportedSchemaVersion(version, file);
   }
+
+  const artifacts = { glossary, architecture, flows, sourceIndex };
+  const warnings = validateStoreCitations(artifacts, options.sourceRoot).map(
+    (issue) => `${issue.location}: ${issue.message}`,
+  );
+
+  const store: ArtifactStore = {
+    dir,
+    manifest,
+    metadata,
+    glossary,
+    architecture,
+    flows,
+    sourceIndex,
+    entries: buildContextEntries(artifacts),
+    warnings,
+  };
 
   for (const warning of warnings) {
-    logger.warn("artifact_load_warning", { message: warning });
+    logger.warn("artifact_citation_warning", { artifacts_dir: dir, message: warning });
   }
-  logger.info("artifacts_loaded", { source, artifactCount: artifacts.length });
+  logger.info("artifacts_loaded", {
+    artifacts_dir: dir,
+    repository_name: manifest.repository.name,
+    generator: `${manifest.generator.name}@${manifest.generator.version}`,
+    contextEntries: store.entries.length,
+    warningCount: warnings.length,
+  });
 
-  return { source, artifacts, entries: buildContextEntries(artifacts), warnings };
+  return store;
 }

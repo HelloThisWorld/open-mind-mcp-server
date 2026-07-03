@@ -1,16 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ArtifactLoadError,
   buildContextEntries,
-  loadArtifacts,
-  loadArtifactsFromDir,
+  loadArtifactStore,
   nameTokens,
   tokenize,
 } from "../src/artifacts/artifact-loader";
-import { sampleArtifacts } from "../src/artifacts/sample-artifacts";
-import { DEFAULT_ARTIFACTS_DIR } from "../src/config";
+import { SAMPLE_ARTIFACTS_DIR } from "../src/config";
 
 const tempDirs: string[] = [];
 
@@ -18,6 +17,22 @@ function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "open-mind-artifacts-"));
   tempDirs.push(dir);
   return dir;
+}
+
+/** Copy the bundled sample artifacts into a temp dir we can mutate. */
+function copySamples(): string {
+  const dir = makeTempDir();
+  for (const file of readdirSync(SAMPLE_ARTIFACTS_DIR)) {
+    copyFileSync(join(SAMPLE_ARTIFACTS_DIR, file), join(dir, file));
+  }
+  return dir;
+}
+
+function patchJson(dir: string, file: string, patch: (doc: any) => void): void {
+  const path = join(dir, file);
+  const doc = JSON.parse(readFileSync(path, "utf8"));
+  patch(doc);
+  writeFileSync(path, JSON.stringify(doc, null, 2));
 }
 
 afterEach(() => {
@@ -28,8 +43,8 @@ afterEach(() => {
 
 describe("tokenize", () => {
   it("lowercases, drops stopwords, and singularizes", () => {
-    expect(tokenize("The WebhookDispatcher retries failed deliveries")).toEqual([
-      "webhookdispatcher",
+    expect(tokenize("The EventPublisher retries failed deliveries")).toEqual([
+      "eventpublisher",
       "retry",
       "failed",
       "delivery",
@@ -42,128 +57,127 @@ describe("tokenize", () => {
 });
 
 describe("nameTokens", () => {
-  it("includes camelCase parts and aliases", () => {
-    const tokens = nameTokens("IdempotencyKey", ["Idempotency-Key header"]);
+  it("includes camelCase parts", () => {
+    const tokens = nameTokens("IdempotencyKey");
     expect(tokens.has("idempotencykey")).toBe(true);
     expect(tokens.has("idempotency")).toBe(true);
     expect(tokens.has("key")).toBe(true);
-    expect(tokens.has("header")).toBe(true);
   });
 });
 
-describe("loadArtifacts", () => {
-  it("loads the bundled example artifacts", () => {
-    const store = loadArtifacts(DEFAULT_ARTIFACTS_DIR);
-    expect(store.source).toBe(DEFAULT_ARTIFACTS_DIR);
+describe("loadArtifactStore", () => {
+  it("loads the bundled sample artifacts", () => {
+    const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    expect(store.manifest.schemaVersion).toBe("1.0.0");
+    expect(store.manifest.generator.name).toBe("open-mind");
+    expect(store.manifest.repository.name).toBe("sample-repo");
+    expect(store.glossary.entries.length).toBeGreaterThanOrEqual(5);
+    expect(store.architecture.components.length).toBeGreaterThanOrEqual(3);
+    expect(store.flows.flows.length).toBeGreaterThanOrEqual(1);
+    expect(store.sourceIndex.files.length).toBeGreaterThanOrEqual(10);
     expect(store.warnings).toEqual([]);
-    expect(store.artifacts).toHaveLength(3);
-    expect(store.artifacts.map((artifact) => artifact.type).sort()).toEqual([
-      "architecture",
-      "flow_map",
-      "glossary",
-    ]);
-    expect(store.entries.length).toBeGreaterThan(0);
-    for (const entry of store.entries) {
-      expect(entry.evidence.length).toBeGreaterThan(0);
+  });
+
+  it("builds one context entry per term, component, flow, and source symbol", () => {
+    const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    const symbolCount = store.sourceIndex.files.reduce(
+      (sum, file) => sum + file.symbols.length,
+      0,
+    );
+    expect(store.entries.length).toBe(
+      store.glossary.entries.length +
+        store.architecture.components.length +
+        store.flows.flows.length +
+        symbolCount,
+    );
+    // every indexed entry keeps its evidence
+    expect(store.entries.every((entry) => entry.evidence.length >= 1)).toBe(true);
+  });
+
+  it("fails with a clear error when the directory does not exist", () => {
+    expect(() => loadArtifactStore(join(tmpdir(), "definitely-missing-artifacts")))
+      .toThrowError(/Artifacts directory not found/);
+  });
+
+  it("fails with a clear error when manifest.json is missing", () => {
+    const dir = copySamples();
+    unlinkSync(join(dir, "manifest.json"));
+    expect(() => loadArtifactStore(dir)).toThrowError(/manifest\.json not found/);
+  });
+
+  it("fails with a clear error when a referenced artifact file is missing", () => {
+    const dir = copySamples();
+    unlinkSync(join(dir, "glossary.json"));
+    expect(() => loadArtifactStore(dir)).toThrowError(
+      /glossary\.json.*missing|missing: glossary\.json/,
+    );
+  });
+
+  it("rejects an unsupported major schema version in the manifest", () => {
+    const dir = copySamples();
+    patchJson(dir, "manifest.json", (doc) => {
+      doc.schemaVersion = "2.0.0";
+    });
+    expect(() => loadArtifactStore(dir)).toThrowError(
+      /unsupported artifact schema version "2\.0\.0".*supports schema version 1\.x/,
+    );
+  });
+
+  it("accepts any 1.x minor schema version", () => {
+    const dir = copySamples();
+    patchJson(dir, "manifest.json", (doc) => {
+      doc.schemaVersion = "1.4.2";
+    });
+    expect(() => loadArtifactStore(dir)).not.toThrow();
+  });
+
+  it("rejects an unsupported major schema version in an artifact file", () => {
+    const dir = copySamples();
+    patchJson(dir, "flows.json", (doc) => {
+      doc.schemaVersion = "3.0.0";
+    });
+    expect(() => loadArtifactStore(dir)).toThrowError(/flows\.json.*unsupported/);
+  });
+
+  it("rejects artifacts that do not match the schema", () => {
+    const dir = copySamples();
+    patchJson(dir, "glossary.json", (doc) => {
+      doc.entries[0].evidence = []; // evidence is mandatory for glossary entries
+    });
+    expect(() => loadArtifactStore(dir)).toThrowError(/glossary\.json.*schema/);
+  });
+
+  it("throws ArtifactLoadError instances", () => {
+    const dir = copySamples();
+    unlinkSync(join(dir, "manifest.json"));
+    try {
+      loadArtifactStore(dir);
+      expect.unreachable("loadArtifactStore should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ArtifactLoadError);
     }
   });
 
-  it("keeps the bundled examples in sync with the embedded samples", () => {
-    const store = loadArtifacts(DEFAULT_ARTIFACTS_DIR);
-    const fromDisk = [...store.artifacts].sort((a, b) => a.id.localeCompare(b.id));
-    const embedded = [...sampleArtifacts].sort((a, b) => a.id.localeCompare(b.id));
-    expect(fromDisk).toEqual(embedded);
-  });
-
-  it("falls back to embedded samples when the directory is missing", () => {
-    const store = loadArtifacts(join(tmpdir(), "definitely-does-not-exist-2f9a"));
-    expect(store.source).toBe("embedded-samples");
-    expect(store.artifacts).toHaveLength(sampleArtifacts.length);
-    expect(store.warnings.some((warning) => warning.includes("not found"))).toBe(true);
-  });
-
-  it("falls back to embedded samples when the directory has no valid artifacts", () => {
-    const dir = makeTempDir();
-    writeFileSync(join(dir, "broken.json"), "{ not json", "utf8");
-    const store = loadArtifacts(dir);
-    expect(store.source).toBe("embedded-samples");
-    expect(store.warnings.some((warning) => warning.includes("invalid JSON"))).toBe(true);
-  });
-});
-
-describe("loadArtifactsFromDir", () => {
-  it("rejects artifacts that fail schema validation", () => {
-    const dir = makeTempDir();
-    writeFileSync(
-      join(dir, "bad-schema.json"),
-      JSON.stringify({ id: "x", type: "glossary" }),
-      "utf8",
-    );
-    const { artifacts, warnings } = loadArtifactsFromDir(dir);
-    expect(artifacts).toEqual([]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("does not match the artifact schema");
-  });
-
-  it("rejects artifacts that violate citation policy", () => {
-    const dir = makeTempDir();
-    const artifact = {
-      id: "glossary-bad-citation",
-      type: "glossary",
-      title: "Bad citation",
-      sourceRepo: "example/repo",
-      generatedAt: "2026-01-01T00:00:00Z",
-      generator: "open-mind@0.0.0",
-      entries: [
-        {
-          term: "Thing",
-          definition: "A thing.",
-          evidence: [
-            {
-              // Absolute path: structurally valid but violates citation policy.
-              filePath: "C:/somewhere/thing.ts",
-              startLine: 1,
-              snippet: "const thing = 1;",
-              confidence: 0.9,
-            },
-          ],
-        },
-      ],
-    };
-    writeFileSync(join(dir, "bad-citation.json"), JSON.stringify(artifact), "utf8");
-    const { artifacts, warnings } = loadArtifactsFromDir(dir);
-    expect(artifacts).toEqual([]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("citation policy");
-  });
-
-  it("skips duplicate artifact ids", () => {
-    const dir = makeTempDir();
-    const [glossary] = sampleArtifacts;
-    writeFileSync(join(dir, "a.json"), JSON.stringify(glossary), "utf8");
-    writeFileSync(join(dir, "b.json"), JSON.stringify(glossary), "utf8");
-    const { artifacts, warnings } = loadArtifactsFromDir(dir);
-    expect(artifacts).toHaveLength(1);
-    expect(warnings.some((warning) => warning.includes("duplicate artifact id"))).toBe(true);
+  it("collects citation warnings without failing the load", () => {
+    const dir = copySamples();
+    patchJson(dir, "glossary.json", (doc) => {
+      doc.entries[0].evidence[0].file = "../outside/etc/passwd";
+    });
+    const store = loadArtifactStore(dir);
+    expect(store.warnings.length).toBeGreaterThan(0);
+    expect(store.warnings[0]).toMatch(/must not contain/);
   });
 });
 
 describe("buildContextEntries", () => {
-  it("creates one entry per term, component, and flow", () => {
-    const entries = buildContextEntries(sampleArtifacts);
-    const byKind = new Map<string, number>();
-    for (const entry of entries) {
-      byKind.set(entry.kind, (byKind.get(entry.kind) ?? 0) + 1);
-    }
-    expect(byKind.get("glossary_term")).toBe(4);
-    expect(byKind.get("architecture_component")).toBe(5);
-    expect(byKind.get("flow")).toBe(2);
-  });
-
-  it("aggregates flow step evidence onto the flow entry", () => {
-    const entries = buildContextEntries(sampleArtifacts);
-    const checkout = entries.find((entry) => entry.name === "order_checkout_flow");
-    expect(checkout).toBeDefined();
-    expect(checkout!.evidence.length).toBeGreaterThanOrEqual(5);
+  it("derives source entries with the file path as evidence", () => {
+    const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    const entries = buildContextEntries(store);
+    const createOrder = entries.find(
+      (entry) => entry.type === "source" && entry.name === "createOrder",
+    );
+    expect(createOrder).toBeDefined();
+    expect(createOrder!.evidence[0]!.file).toBe("src/services/order-service.ts");
+    expect(createOrder!.evidence[0]!.line).toBeGreaterThan(0);
   });
 });

@@ -1,10 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
-import { buildContextEntries } from "../src/artifacts/artifact-loader";
-import type { ArtifactStore } from "../src/artifacts/artifact-types";
-import { sampleArtifacts } from "../src/artifacts/sample-artifacts";
-import { loadConfig } from "../src/config";
+import { loadArtifactStore } from "../src/artifacts/artifact-loader";
+import { loadConfig, SAMPLE_ARTIFACTS_DIR } from "../src/config";
 import { createServer } from "../src/server";
 import { explainArchitectureComponent } from "../src/tools/explain-architecture-component";
 import { getSymbolEvidence } from "../src/tools/get-symbol-evidence";
@@ -13,91 +11,104 @@ import { searchCodebaseContext } from "../src/tools/search-codebase-context";
 import { validateClaimAgainstSources } from "../src/tools/validate-claim-against-sources";
 
 const config = loadConfig({});
-const store: ArtifactStore = {
-  source: "embedded-samples",
-  artifacts: sampleArtifacts,
-  entries: buildContextEntries(sampleArtifacts),
-  warnings: [],
-};
+const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
 
 describe("list_available_artifacts", () => {
-  it("lists every artifact with type and entry count", () => {
+  it("returns artifact metadata with entry counts and the repository", () => {
     const result = listAvailableArtifacts(store);
-    expect(result.artifactCount).toBe(3);
+    expect(result.status).toBe("ok");
     expect(result.artifacts.map((artifact) => artifact.type).sort()).toEqual([
       "architecture",
-      "flow_map",
+      "flows",
       "glossary",
+      "source-index",
     ]);
     const glossary = result.artifacts.find((artifact) => artifact.type === "glossary");
-    expect(glossary?.entryCount).toBe(4);
+    expect(glossary?.file).toBe("glossary.json");
+    expect(glossary?.entryCount).toBe(store.glossary.entries.length);
+    expect(result.repository.name).toBe("sample-repo");
+    expect(result.repository.commit).toBeNull();
   });
 });
 
 describe("search_codebase_context", () => {
   it("returns ranked matches with file:line evidence", () => {
+    const result = searchCodebaseContext(store, config, { query: "payment retry backoff" });
+    expect(result.status).toBe("ok");
+    expect(result.results.length).toBeGreaterThan(0);
+    const names = result.results.map((entry) => entry.name);
+    expect(names).toContain("RetryPolicy");
+    for (const entry of result.results) {
+      expect(entry.evidence.length).toBeGreaterThan(0);
+      expect(entry.evidence[0]!.file).toBeTruthy();
+      expect(entry.evidence[0]!.line).toBeGreaterThan(0);
+      expect(entry.evidence[0]!.snippet).toBeTruthy();
+      expect(["high", "medium", "low"]).toContain(entry.confidence);
+    }
+  });
+
+  it("returns status=no_results for unknown topics", () => {
     const result = searchCodebaseContext(store, config, {
-      query: "idempotency duplicate orders",
+      query: "kubernetes ingress annotations",
     });
-    expect(result.resultCount).toBeGreaterThan(0);
-    const top = result.results[0];
-    expect(top?.name).toBe("IdempotencyKey");
-    expect(top?.evidence[0]?.filePath).toBe("src/api/middleware/idempotency.ts");
-    expect(top?.evidence[0]?.startLine).toBe(12);
-  });
-
-  it("returns an empty result set for unknown topics", () => {
-    const result = searchCodebaseContext(store, config, { query: "kubernetes ingress annotations" });
-    expect(result.resultCount).toBe(0);
+    expect(result.status).toBe("no_results");
     expect(result.results).toEqual([]);
-    expect(result.note).toBeDefined();
   });
 
-  it("respects maxResults", () => {
-    const result = searchCodebaseContext(store, config, { query: "order", maxResults: 2 });
+  it("respects the limit parameter", () => {
+    const result = searchCodebaseContext(store, config, { query: "order", limit: 2 });
     expect(result.results.length).toBeLessThanOrEqual(2);
   });
 });
 
 describe("get_symbol_evidence", () => {
-  it("returns evidence for a known symbol", () => {
+  it("returns supported with evidence for a known glossary term", () => {
     const result = getSymbolEvidence(store, "RetryPolicy");
-    expect(result.found).toBe(true);
-    const evidence = result.matches[0]?.evidence[0];
-    expect(evidence?.filePath).toBe("src/webhooks/retry-policy.ts");
-    expect(evidence?.startLine).toBe(6);
-    expect(evidence?.snippet).toContain("RETRY_DELAYS_MS");
-    expect(evidence?.confidence).toBeGreaterThan(0);
+    expect(result.status).toBe("supported");
+    expect(result.evidence.length).toBeGreaterThan(0);
+    expect(result.evidence[0]!.file).toBe("docs/GLOSSARY.md");
+    expect(result.evidence[0]!.line).toBeGreaterThan(0);
+    expect(result.evidence[0]!.snippet).toContain("RetryPolicy");
+    expect(result.confidence).toBe("high");
   });
 
-  it("matches aliases case-insensitively", () => {
-    const result = getSymbolEvidence(store, "backoff policy");
-    expect(result.found).toBe(true);
-    expect(result.matches[0]?.name).toBe("RetryPolicy");
+  it("returns supported for a known source symbol", () => {
+    const result = getSymbolEvidence(store, "createOrder");
+    expect(result.status).toBe("supported");
+    expect(result.evidence[0]!.file).toBe("src/services/order-service.ts");
   });
 
-  it("returns found=false with suggestions for unknown symbols", () => {
-    const result = getSymbolEvidence(store, "OrderService");
-    expect(result.found).toBe(false);
-    expect(result.matches).toEqual([]);
-    expect(result.suggestions.length).toBeGreaterThan(0);
+  it("matches case-insensitively", () => {
+    const result = getSymbolEvidence(store, "retrypolicy");
+    expect(result.status).toBe("supported");
+  });
+
+  it("returns insufficient_evidence with empty evidence for unknown symbols", () => {
+    const result = getSymbolEvidence(store, "QuantumFluxCapacitor");
+    expect(result.status).toBe("insufficient_evidence");
+    expect(result.evidence).toEqual([]);
+    expect(result.confidence).toBe("low");
   });
 });
 
 describe("explain_architecture_component", () => {
-  it("explains a known component with evidence and related flows", () => {
-    const result = explainArchitectureComponent(store, "WebhookDispatcher");
-    expect(result.found).toBe(true);
-    expect(result.explanation).toContain("exponential backoff");
-    expect(result.evidence?.[0]?.filePath).toBe("src/webhooks/webhook-dispatcher.ts");
-    expect(result.relatedFlows).toContain("webhook_delivery_flow");
+  it("explains a known component with evidence and responsibilities", () => {
+    const result = explainArchitectureComponent(store, "src/events");
+    expect(result.status).toBe("supported");
+    expect(result.answer).toContain("src/events");
+    expect(result.responsibilities.length).toBeGreaterThan(0);
+    expect(result.evidence.length).toBeGreaterThan(0);
+    expect(result.evidence[0]!.file).toBeTruthy();
+    expect(result.evidence[0]!.line).toBeGreaterThan(0);
   });
 
-  it("does not invent unknown components", () => {
+  it("does not invent unknown components and names the known ones", () => {
     const result = explainArchitectureComponent(store, "BillingEngine");
-    expect(result.found).toBe(false);
-    expect(result.explanation).toBeUndefined();
-    expect(result.availableComponents).toContain("PaymentGateway");
+    expect(result.status).toBe("insufficient_evidence");
+    expect(result.evidence).toEqual([]);
+    expect(result.responsibilities).toEqual([]);
+    expect(result.answer).toContain("do not describe");
+    expect(result.answer).toContain("src/events");
   });
 });
 
@@ -106,23 +117,25 @@ describe("validate_claim_against_sources", () => {
     const result = validateClaimAgainstSources(
       store,
       config,
-      "The WebhookDispatcher retries failed deliveries with exponential backoff.",
+      "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue.",
     );
-    expect(result.verdict).toBe("supported");
+    expect(result.status).toBe("supported");
     expect(result.evidence.length).toBeGreaterThan(0);
-    expect(result.evidence[0]?.filePath).toBeDefined();
-    expect(result.evidence[0]?.startLine).toBeGreaterThan(0);
+    expect(result.evidence[0]!.file).toBeTruthy();
+    expect(result.evidence[0]!.line).toBeGreaterThan(0);
+    expect(result.matchedTerms).toContain("EventPublisher");
   });
 
   it("marks a claim about a known entity but unknown behavior as unsupported", () => {
     const result = validateClaimAgainstSources(
       store,
       config,
-      "The PaymentGateway writes card numbers to Postgres.",
+      "The PaymentGateway writes cardholder data to Postgres.",
     );
-    expect(result.verdict).toBe("unsupported");
+    expect(result.status).toBe("unsupported");
     expect(result.evidence).toEqual([]);
-    expect(result.relatedEntries).toContain("PaymentGateway");
+    expect(result.matchedTerms).toContain("PaymentGateway");
+    expect(result.reason).toContain("never mention");
   });
 
   it("returns insufficient_evidence for claims outside the sources", () => {
@@ -131,30 +144,48 @@ describe("validate_claim_against_sources", () => {
       config,
       "The deployment pipeline signs container images with cosign.",
     );
-    expect(result.verdict).toBe("insufficient_evidence");
+    expect(result.status).toBe("insufficient_evidence");
     expect(result.evidence).toEqual([]);
   });
 
   it("returns insufficient_evidence for vague claims", () => {
     const result = validateClaimAgainstSources(store, config, "It works.");
-    expect(result.verdict).toBe("insufficient_evidence");
+    expect(result.status).toBe("insufficient_evidence");
   });
 
   it("never returns supported without evidence", () => {
     const claims = [
-      "The WebhookDispatcher retries failed deliveries with exponential backoff.",
-      "The PaymentGateway writes card numbers to Postgres.",
+      "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue.",
+      "The PaymentGateway writes cardholder data to Postgres.",
       "The deployment pipeline signs container images with cosign.",
       "Orders are validated.",
     ];
     for (const claim of claims) {
       const result = validateClaimAgainstSources(store, config, claim);
-      if (result.verdict === "supported") {
+      if (result.status === "supported") {
         expect(result.evidence.length).toBeGreaterThan(0);
       } else {
         expect(result.evidence).toEqual([]);
       }
     }
+  });
+});
+
+describe("determinism", () => {
+  it("returns identical output for identical input across repeated calls", () => {
+    const freshStore = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    const runs = [store, freshStore].map((s) => ({
+      list: listAvailableArtifacts(s),
+      search: searchCodebaseContext(s, config, { query: "payment retry backoff" }),
+      symbol: getSymbolEvidence(s, "RetryPolicy"),
+      component: explainArchitectureComponent(s, "src/events"),
+      claim: validateClaimAgainstSources(
+        s,
+        config,
+        "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue.",
+      ),
+    }));
+    expect(JSON.stringify(runs[0])).toBe(JSON.stringify(runs[1]));
   });
 });
 
@@ -185,26 +216,28 @@ describe("MCP server integration (in-memory transport)", () => {
 
     const list = await client.callTool({ name: "list_available_artifacts", arguments: {} });
     expect(list.isError).toBeFalsy();
-    expect((list.structuredContent as { artifactCount: number }).artifactCount).toBe(3);
+    expect((list.structuredContent as { status: string }).status).toBe("ok");
 
     const search = await client.callTool({
       name: "search_codebase_context",
       arguments: { query: "idempotency" },
     });
     const searchPayload = search.structuredContent as {
-      results: Array<{ evidence: Array<{ filePath: string }> }>;
+      status: string;
+      results: Array<{ evidence: Array<{ file: string }> }>;
     };
-    expect(searchPayload.results[0]?.evidence[0]?.filePath).toContain("idempotency");
+    expect(searchPayload.status).toBe("ok");
+    expect(searchPayload.results[0]?.evidence[0]?.file).toBeTruthy();
 
     const verdict = await client.callTool({
       name: "validate_claim_against_sources",
-      arguments: { claim: "The PaymentGateway writes card numbers to Postgres." },
+      arguments: { claim: "The PaymentGateway writes cardholder data to Postgres." },
     });
-    expect((verdict.structuredContent as { verdict: string }).verdict).toBe("unsupported");
+    expect((verdict.structuredContent as { status: string }).status).toBe("unsupported");
 
     // The text block mirrors structuredContent for text-only MCP clients.
     const content = verdict.content as Array<{ type: string; text: string }>;
-    expect(JSON.parse(content[0]!.text).verdict).toBe("unsupported");
+    expect(JSON.parse(content[0]!.text).status).toBe("unsupported");
 
     await client.close();
   });

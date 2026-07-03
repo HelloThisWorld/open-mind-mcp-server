@@ -1,77 +1,75 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ArtifactStore, OpenMindArtifact } from "../artifacts/artifact-types.js";
-import { jsonToolResult } from "./shared.js";
+import type { ArtifactStore } from "../artifacts/artifact-types.js";
+import { registerJsonTool } from "./shared.js";
 
-export interface ArtifactSummary {
-  id: string;
-  type: OpenMindArtifact["type"];
-  title: string;
-  sourceRepo: string;
-  generatedAt: string;
-  generator: string;
+export interface ArtifactListing {
+  type: "glossary" | "architecture" | "flows" | "source-index";
+  file: string;
   entryCount: number;
 }
 
-export interface ListArtifactsResult {
-  source: string;
-  artifactCount: number;
-  artifacts: ArtifactSummary[];
+export interface ListAvailableArtifactsResult {
+  status: "ok";
+  artifacts: ArtifactListing[];
+  repository: {
+    name: string;
+    commit: string | null;
+  };
 }
 
-function entryCount(artifact: OpenMindArtifact): number {
-  switch (artifact.type) {
-    case "glossary":
-      return artifact.entries.length;
-    case "architecture":
-      return artifact.components.length;
-    case "flow_map":
-      return artifact.flows.length;
-  }
-}
-
-export function listAvailableArtifacts(store: ArtifactStore): ListArtifactsResult {
+export function listAvailableArtifacts(store: ArtifactStore): ListAvailableArtifactsResult {
+  const files = store.manifest.artifacts;
   return {
-    source: store.source,
-    artifactCount: store.artifacts.length,
-    artifacts: store.artifacts.map((artifact) => ({
-      id: artifact.id,
-      type: artifact.type,
-      title: artifact.title,
-      sourceRepo: artifact.sourceRepo,
-      generatedAt: artifact.generatedAt,
-      generator: artifact.generator,
-      entryCount: entryCount(artifact),
-    })),
+    status: "ok",
+    artifacts: [
+      { type: "glossary", file: files.glossary, entryCount: store.glossary.entries.length },
+      {
+        type: "architecture",
+        file: files.architecture,
+        entryCount: store.architecture.components.length,
+      },
+      { type: "flows", file: files.flows, entryCount: store.flows.flows.length },
+      {
+        type: "source-index",
+        file: files.sourceIndex,
+        entryCount: store.sourceIndex.files.length,
+      },
+    ],
+    repository: {
+      name: store.manifest.repository.name,
+      commit: store.manifest.repository.commit,
+    },
   };
 }
 
 const outputSchema = {
-  source: z.string().describe("Where the artifacts were loaded from"),
-  artifactCount: z.number().int(),
+  status: z.literal("ok"),
   artifacts: z.array(
     z.object({
-      id: z.string(),
-      type: z.enum(["glossary", "architecture", "flow_map"]),
-      title: z.string(),
-      sourceRepo: z.string(),
-      generatedAt: z.string(),
-      generator: z.string(),
+      type: z.enum(["glossary", "architecture", "flows", "source-index"]),
+      file: z.string(),
       entryCount: z.number().int(),
     }),
   ),
+  repository: z.object({
+    name: z.string(),
+    commit: z.string().nullable(),
+  }),
 };
 
 export function registerListAvailableArtifacts(server: McpServer, store: ArtifactStore): void {
-  server.registerTool(
+  registerJsonTool(
+    server,
+    store,
     "list_available_artifacts",
     {
       title: "List available Open Mind artifacts",
       description:
-        "List the Open Mind knowledge artifacts loaded by this server (glossaries, architecture summaries, flow maps), including where they came from and how many entries each contains. Call this first to see what context is available.",
+        "List the Open Mind artifacts loaded by this server: artifact type, backing file, and entry count, plus the analyzed repository's name and commit. Call this first to discover what context is available.",
       inputSchema: {},
       outputSchema,
     },
-    async () => jsonToolResult(listAvailableArtifacts(store)),
+    () => listAvailableArtifacts(store),
   );
 }

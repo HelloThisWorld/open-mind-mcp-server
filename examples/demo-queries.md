@@ -1,8 +1,9 @@
 # Demo queries
 
 Copy-paste tool calls for every tool, with the outputs they produce against
-the bundled sample artifacts (fictional `acme-orders` service — see the
-README's "Limitations" section).
+the bundled sample artifacts. The samples are real Open Mind output, generated
+from Open Mind's fixture repository (`fixtures/sample-repo`, a tiny
+order-processing service).
 
 Three ways to run them:
 
@@ -11,8 +12,8 @@ Three ways to run them:
 - Add the server to an MCP client (Claude Code / Claude Desktop) and ask the
   agent to use the tools.
 
-Outputs below are trimmed (`...`) where evidence arrays are long; field names
-and values are otherwise exactly what the server returns.
+Outputs below are trimmed (`...`) where arrays are long; field names and
+values are otherwise exactly what the server returns.
 
 ---
 
@@ -24,73 +25,48 @@ and values are otherwise exactly what the server returns.
 
 ```json
 {
-  "source": ".../examples/sample-open-mind-artifacts",
-  "artifactCount": 3,
+  "status": "ok",
   "artifacts": [
-    {
-      "id": "architecture-acme-orders",
-      "type": "architecture",
-      "title": "Architecture summary for acme-orders",
-      "sourceRepo": "github.com/acme/acme-orders",
-      "generatedAt": "2026-06-28T14:12:00Z",
-      "generator": "open-mind@0.4.2 (demo output)",
-      "entryCount": 5
-    },
-    { "id": "flow-maps-acme-orders", "type": "flow_map", "entryCount": 2, "...": "..." },
-    { "id": "glossary-acme-orders", "type": "glossary", "entryCount": 4, "...": "..." }
-  ]
+    { "type": "glossary", "file": "glossary.json", "entryCount": 10 },
+    { "type": "architecture", "file": "architecture.json", "entryCount": 4 },
+    { "type": "flows", "file": "flows.json", "entryCount": 2 },
+    { "type": "source-index", "file": "source-index.json", "entryCount": 12 }
+  ],
+  "repository": { "name": "sample-repo", "commit": null }
 }
 ```
 
 ## 2. search_codebase_context
 
 ```json
-{ "query": "idempotency duplicate orders" }
+{ "query": "payment retry backoff" }
 ```
 
 ```json
 {
-  "query": "idempotency duplicate orders",
-  "resultCount": 5,
+  "status": "ok",
+  "query": "payment retry backoff",
   "results": [
     {
-      "name": "IdempotencyKey",
-      "kind": "glossary_term",
-      "artifactId": "glossary-acme-orders",
-      "artifactType": "glossary",
-      "summary": "A client-supplied unique key sent on order creation requests. The API stores the key together with the first response and replays that response for repeated submissions, preventing duplicate orders.",
-      "score": 5,
-      "matchedTerms": ["idempotency", "duplicate", "order"],
+      "type": "glossary",
+      "name": "RetryPolicy",
+      "description": "The exponential backoff schedule for failed event deliveries: attempts wait 1s, 4s, 16s, 64s, then 256s before the event is parked in the dead letter queue (DLQ).",
       "evidence": [
         {
-          "filePath": "src/api/middleware/idempotency.ts",
-          "startLine": 12,
-          "endLine": 19,
-          "snippet": "const key = req.header(\"Idempotency-Key\");\nif (key && (await keyStore.has(key))) {\n  return res.status(200).json(await keyStore.getResponse(key));\n}",
-          "confidence": 0.95
+          "file": "docs/GLOSSARY.md",
+          "line": 11,
+          "snippet": "- **RetryPolicy**: The exponential backoff schedule for failed event deliveries: ..."
         }
-      ]
+      ],
+      "confidence": "high"
     },
-    { "name": "order_checkout_flow", "kind": "flow", "score": 4, "...": "..." },
-    { "name": "OrderApi", "kind": "architecture_component", "score": 4, "...": "..." }
+    "..."
   ]
 }
 ```
 
-A query with no coverage returns an empty, honest result:
-
-```json
-{ "query": "kubernetes ingress annotations" }
-```
-
-```json
-{
-  "query": "kubernetes ingress annotations",
-  "resultCount": 0,
-  "results": [],
-  "note": "No matching context entries. Try terms from list_available_artifacts output."
-}
-```
+A query nothing in the artifacts covers returns `"status": "no_results"` with
+an empty `results` array — never invented matches.
 
 ## 3. get_symbol_evidence
 
@@ -100,144 +76,108 @@ A query with no coverage returns an empty, honest result:
 
 ```json
 {
+  "status": "supported",
   "symbol": "RetryPolicy",
-  "found": true,
-  "matchCount": 1,
-  "matches": [
+  "evidence": [
     {
-      "name": "RetryPolicy",
-      "kind": "glossary_term",
-      "artifactId": "glossary-acme-orders",
-      "evidence": [
-        {
-          "filePath": "src/webhooks/retry-policy.ts",
-          "startLine": 6,
-          "endLine": 11,
-          "snippet": "export const RETRY_DELAYS_MS = [1_000, 4_000, 16_000, 64_000, 256_000];\nexport const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;",
-          "confidence": 0.92
-        }
-      ]
+      "file": "docs/GLOSSARY.md",
+      "line": 11,
+      "snippet": "- **RetryPolicy**: The exponential backoff schedule for failed event deliveries: ..."
     }
   ],
-  "suggestions": []
+  "confidence": "high"
 }
 ```
 
-An unknown symbol is not guessed at — the server says so and points at near
-misses:
+An unknown symbol is an honest miss:
 
 ```json
-{ "symbol": "OrderService" }
+{ "symbol": "QuantumFluxCapacitor" }
 ```
 
 ```json
 {
-  "symbol": "OrderService",
-  "found": false,
-  "matchCount": 0,
-  "matches": [],
-  "suggestions": ["InventoryService", "order_checkout_flow", "OrderApi", "OrderLedger", "OrderQueue"]
+  "status": "insufficient_evidence",
+  "symbol": "QuantumFluxCapacitor",
+  "evidence": [],
+  "confidence": "low"
 }
 ```
 
 ## 4. explain_architecture_component
 
 ```json
-{ "component": "WebhookDispatcher" }
+{ "component": "src/events" }
 ```
 
 ```json
 {
-  "component": "WebhookDispatcher",
-  "found": true,
-  "artifactId": "architecture-acme-orders",
-  "explanation": "Delivers order lifecycle events to subscriber endpoints and retries failed deliveries with exponential backoff as defined by the RetryPolicy. Exhausted events are parked in the dead-letter queue.",
+  "status": "supported",
+  "component": "src/events",
+  "answer": "Directory module 'src/events' with 4 file(s), 71 line(s) of TypeScript, and 8 extracted definition(s).",
   "responsibilities": [
-    "Deliver order events to registered subscriber endpoints",
-    "Apply the RetryPolicy backoff schedule to failed deliveries",
-    "Park exhausted events in the dead-letter queue"
+    "Defines parkInDeadLetterQueue (function) in src/events/dead-letter-queue.ts",
+    "Defines EventPublisher (class) in src/events/event-publisher.ts",
+    "..."
   ],
-  "dependsOn": ["OrderQueue"],
   "evidence": [
     {
-      "filePath": "src/webhooks/webhook-dispatcher.ts",
-      "startLine": 18,
-      "endLine": 25,
-      "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}\nawait scheduler.enqueue(event, delay);",
-      "confidence": 0.94
+      "file": "src/events/dead-letter-queue.ts",
+      "line": 11,
+      "snippet": "export function parkInDeadLetterQueue(event: OrderCreatedEvent): void {"
     }
   ],
-  "relatedFlows": ["order_checkout_flow", "webhook_delivery_flow"],
-  "note": "Every statement above comes verbatim from Open Mind artifacts and is backed by the cited file:line evidence. Nothing is inferred beyond the sources."
+  "confidence": "medium"
 }
 ```
 
-Unknown components are refused, with the known ones listed:
-
-```json
-{ "component": "BillingEngine" }
-```
-
-```json
-{
-  "component": "BillingEngine",
-  "found": false,
-  "availableComponents": ["OrderApi", "OrderQueue", "PaymentGateway", "WebhookDispatcher", "InventoryService"],
-  "note": "This component is not described by the loaded artifacts. No explanation is generated without source evidence."
-}
-```
+An unknown component returns `"status": "insufficient_evidence"` and names the
+components the artifacts DO describe, so the agent can re-ask precisely.
 
 ## 5. validate_claim_against_sources
 
-### supported — the sources back the claim
+A claim the sources support:
 
 ```json
-{ "claim": "The WebhookDispatcher retries failed deliveries with exponential backoff." }
+{ "claim": "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue." }
 ```
 
 ```json
 {
-  "claim": "The WebhookDispatcher retries failed deliveries with exponential backoff.",
-  "verdict": "supported",
-  "termCoverage": 1,
-  "matchedTerms": ["WebhookDispatcher", "retries", "failed", "deliveries", "exponential", "backoff"],
-  "missingTerms": [],
-  "relatedEntries": ["webhook_delivery_flow", "WebhookDispatcher", "RetryPolicy"],
+  "status": "supported",
+  "claim": "The EventPublisher retries failed deliveries and parks exhausted events in the dead letter queue.",
+  "matchedTerms": ["EventPublisher", "retries", "failed", "deliveries", "parks", "exhausted", "events", "dead", "letter", "queue"],
   "evidence": [
     {
-      "filePath": "src/webhooks/webhook-dispatcher.ts",
-      "startLine": 18,
-      "endLine": 25,
-      "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}\nawait scheduler.enqueue(event, delay);",
-      "confidence": 0.94,
-      "citedFor": "WebhookDispatcher"
+      "file": "docs/GLOSSARY.md",
+      "line": 8,
+      "snippet": "- **EventPublisher**: Delivers domain events to subscribers with at-least-once semantics; ..."
     },
-    { "filePath": "src/webhooks/retry-policy.ts", "startLine": 6, "citedFor": "RetryPolicy", "...": "..." }
+    "..."
   ],
-  "reasoning": "6 of 6 claim terms appear in artifacts describing webhook_delivery_flow, WebhookDispatcher, RetryPolicy. See the cited file:line evidence."
+  "reason": "10 of 10 claim terms appear in artifacts describing EventPublisher, RetryPolicy, parkInDeadLetterQueue. See the cited file:line evidence.",
+  "confidence": "high"
 }
 ```
 
-### unsupported — the sources cover the subject but not the claimed behavior
+A claim about a known entity but unknown behavior:
 
 ```json
-{ "claim": "The PaymentGateway writes card numbers to Postgres." }
+{ "claim": "The PaymentGateway writes cardholder data to Postgres." }
 ```
 
 ```json
 {
-  "claim": "The PaymentGateway writes card numbers to Postgres.",
-  "verdict": "unsupported",
-  "termCoverage": 0.2,
+  "status": "unsupported",
+  "claim": "The PaymentGateway writes cardholder data to Postgres.",
   "matchedTerms": ["PaymentGateway"],
-  "missingTerms": ["writes", "card", "numbers", "Postgres"],
-  "relatedEntries": ["PaymentGateway"],
   "evidence": [],
-  "reasoning": "The artifacts describe PaymentGateway but never mention: writes, card, numbers, Postgres. The loaded sources do not support this claim."
+  "reason": "The artifacts describe PaymentGateway but never mention: writes, cardholder, data, Postgres. The loaded sources do not support this claim.",
+  "confidence": "medium"
 }
 ```
 
-### insufficient_evidence — the sources don't cover the subject at all
+A claim entirely outside the sources:
 
 ```json
 { "claim": "The deployment pipeline signs container images with cosign." }
@@ -245,13 +185,11 @@ Unknown components are refused, with the known ones listed:
 
 ```json
 {
+  "status": "insufficient_evidence",
   "claim": "The deployment pipeline signs container images with cosign.",
-  "verdict": "insufficient_evidence",
-  "termCoverage": 0,
   "matchedTerms": [],
-  "missingTerms": ["deployment", "pipeline", "signs", "container", "images", "cosign"],
-  "relatedEntries": [],
   "evidence": [],
-  "reasoning": "No loaded artifact mentions any entity from this claim, so the sources can neither confirm nor refute it."
+  "reason": "No loaded artifact mentions any entity from this claim, so the sources can neither confirm nor refute it.",
+  "confidence": "low"
 }
 ```

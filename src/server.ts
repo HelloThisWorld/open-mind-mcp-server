@@ -2,9 +2,9 @@
 import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadArtifacts } from "./artifacts/artifact-loader.js";
+import { ArtifactLoadError, loadArtifactStore } from "./artifacts/artifact-loader.js";
 import type { ArtifactStore } from "./artifacts/artifact-types.js";
-import { loadConfig, type ServerConfig } from "./config.js";
+import { loadConfig, SAMPLE_ARTIFACTS_DIR, type ServerConfig } from "./config.js";
 import { logger } from "./telemetry/logger.js";
 import { registerExplainArchitectureComponent } from "./tools/explain-architecture-component.js";
 import { registerGetSymbolEvidence } from "./tools/get-symbol-evidence.js";
@@ -16,10 +16,7 @@ import { registerValidateClaimAgainstSources } from "./tools/validate-claim-agai
  * Build a fully wired MCP server. Exported separately from main() so tests
  * can connect it to an in-memory transport.
  */
-export function createServer(
-  config: ServerConfig = loadConfig(),
-  store: ArtifactStore = loadArtifacts(config.artifactsDir),
-): McpServer {
+export function createServer(config: ServerConfig, store: ArtifactStore): McpServer {
   const server = new McpServer({ name: config.serverName, version: config.serverVersion });
 
   registerListAvailableArtifacts(server, store);
@@ -31,17 +28,37 @@ export function createServer(
   return server;
 }
 
+/**
+ * Load the configured artifacts, falling back to the bundled samples when
+ * the configured directory cannot be loaded. The fallback keeps zero-config
+ * startup working; the warning makes the substitution visible.
+ */
+export function loadStoreWithFallback(config: ServerConfig): ArtifactStore {
+  try {
+    return loadArtifactStore(config.artifactsDir, { sourceRoot: config.sourceRoot });
+  } catch (error) {
+    if (!(error instanceof ArtifactLoadError) || config.artifactsDir === SAMPLE_ARTIFACTS_DIR) {
+      throw error;
+    }
+    logger.warn("artifacts_fallback_to_samples", {
+      artifacts_dir: config.artifactsDir,
+      failure_reason: error.message,
+    });
+    return loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
-  const store = loadArtifacts(config.artifactsDir);
+  const store = loadStoreWithFallback(config);
   const server = createServer(config, store);
 
   await server.connect(new StdioServerTransport());
   logger.info("server_started", {
     name: config.serverName,
     version: config.serverVersion,
-    artifactSource: store.source,
-    artifactCount: store.artifacts.length,
+    artifacts_dir: store.dir,
+    repository_name: store.manifest.repository.name,
     contextEntries: store.entries.length,
   });
 }
@@ -51,7 +68,7 @@ const invokedDirectly =
 
 if (invokedDirectly) {
   main().catch((error: unknown) => {
-    logger.error("server_failed", { message: (error as Error).message });
+    logger.error("server_failed", { failure_reason: (error as Error).message });
     process.exit(1);
   });
 }

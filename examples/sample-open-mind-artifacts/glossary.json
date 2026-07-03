@@ -1,83 +1,135 @@
 {
-  "id": "glossary-acme-orders",
-  "type": "glossary",
-  "title": "Domain glossary for acme-orders",
-  "sourceRepo": "github.com/acme/acme-orders",
-  "generatedAt": "2026-06-28T14:12:00Z",
-  "generator": "open-mind@0.4.2 (demo output)",
+  "schemaVersion": "1.0.0",
   "entries": [
     {
-      "term": "IdempotencyKey",
-      "aliases": [
-        "idempotency key",
-        "Idempotency-Key header"
-      ],
-      "definition": "A client-supplied unique key sent on order creation requests. The API stores the key together with the first response and replays that response for repeated submissions, preventing duplicate orders.",
+      "term": "Backpressure",
+      "kind": "concept",
+      "description": "The mechanism that slows order intake when the event pipeline falls behind.",
       "evidence": [
         {
-          "filePath": "src/api/middleware/idempotency.ts",
-          "startLine": 12,
-          "endLine": 19,
-          "snippet": "const key = req.header(\"Idempotency-Key\");\nif (key && (await keyStore.has(key))) {\n  return res.status(200).json(await keyStore.getResponse(key));\n}",
-          "confidence": 0.95
+          "file": "README.md",
+          "line": 27,
+          "snippet": "| Backpressure | The mechanism that slows order intake when the event pipeline falls behind. |"
         }
-      ]
+      ],
+      "confidence": "high"
     },
     {
-      "term": "OrderLedger",
-      "aliases": [
-        "ledger"
-      ],
-      "definition": "An append-only record of every order state transition. Ledger rows are inserted and never updated or deleted; corrections are written as new compensating entries.",
+      "term": "DLQ",
+      "kind": "concept",
+      "description": "dead letter queue",
       "evidence": [
         {
-          "filePath": "src/ledger/order-ledger.ts",
-          "startLine": 8,
-          "endLine": 14,
-          "snippet": "/** Append-only: rows are inserted, never mutated. */\nexport async function appendTransition(entry: LedgerEntry): Promise<void> {",
-          "confidence": 0.9
+          "file": "docs/GLOSSARY.md",
+          "line": 11,
+          "snippet": "- **RetryPolicy**: The exponential backoff schedule for failed event deliveries: attempts wait 1s, 4s, 16s, 64s, then 256s before the event is parked in the dead letter queue (DLQ)."
         }
-      ]
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "EventPublisher",
+      "kind": "class",
+      "description": "Delivers domain events to subscribers with at-least-once semantics; failed deliveries are retried on the backoff schedule and parked in the dead letter queue when attempts are exhausted.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 8,
+          "snippet": "- **EventPublisher**: Delivers domain events to subscribers with at-least-once semantics; failed deliveries are retried on the backoff schedule and parked in the dead letter queue when attempts are ex"
+        }
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "IdempotencyKey",
+      "kind": "concept",
+      "description": "A client-supplied unique key sent with order creation requests; the stored first response is replayed for repeated submissions so duplicate orders are never created.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 12,
+          "snippet": "- **IdempotencyKey**: A client-supplied unique key sent with order creation requests; the stored first response is replayed for repeated submissions so duplicate orders are never created."
+        }
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "NotificationService",
+      "kind": "class",
+      "description": "Sends the confirmation message to the customer after an order is created. A delivery failure is logged and retried; it never fails the order itself.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 9,
+          "snippet": "- **NotificationService**: Sends the confirmation message to the customer after an order is created. A delivery failure is logged and retried; it never fails the order itself."
+        }
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "OrderCreatedEvent",
+      "kind": "concept",
+      "description": "The domain event emitted exactly once per successfully created order. It carries the order id, amount, currency, and charge id.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 10,
+          "snippet": "- **OrderCreatedEvent**: The domain event emitted exactly once per successfully created order. It carries the order id, amount, currency, and charge id."
+        }
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "OrderService",
+      "kind": "class",
+      "description": "Coordinates order creation end to end: it validates the payload, charges payment, publishes the order-created event, and triggers the confirmation notification.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 6,
+          "snippet": "- **OrderService**: Coordinates order creation end to end: it validates the payload, charges payment, publishes the order-created event, and triggers the confirmation notification."
+        }
+      ],
+      "confidence": "high"
+    },
+    {
+      "term": "PaymentGateway",
+      "kind": "class",
+      "description": "The payment charging component. It authorizes and captures the order amount and never stores raw card numbers; only an opaque charge id is kept with the order.",
+      "evidence": [
+        {
+          "file": "docs/GLOSSARY.md",
+          "line": 7,
+          "snippet": "- **PaymentGateway**: The payment charging component. It authorizes and captures the order amount and never stores raw card numbers; only an opaque charge id is kept with the order."
+        }
+      ],
+      "confidence": "high"
     },
     {
       "term": "RetryPolicy",
-      "aliases": [
-        "retry policy",
-        "backoff policy"
-      ],
-      "definition": "The exponential backoff schedule used when webhook deliveries fail: five attempts with delays of 1s, 4s, 16s, 64s and 256s, after which the event is parked in the dead-letter queue.",
+      "kind": "concept",
+      "description": "The exponential backoff schedule for failed event deliveries: attempts wait 1s, 4s, 16s, 64s, then 256s before the event is parked in the dead letter queue (DLQ).",
       "evidence": [
         {
-          "filePath": "src/webhooks/retry-policy.ts",
-          "startLine": 6,
-          "endLine": 11,
-          "snippet": "export const RETRY_DELAYS_MS = [1_000, 4_000, 16_000, 64_000, 256_000];\nexport const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;",
-          "confidence": 0.92
+          "file": "docs/GLOSSARY.md",
+          "line": 11,
+          "snippet": "- **RetryPolicy**: The exponential backoff schedule for failed event deliveries: attempts wait 1s, 4s, 16s, 64s, then 256s before the event is parked in the dead letter queue (DLQ)."
         }
-      ]
+      ],
+      "confidence": "high"
     },
     {
-      "term": "FulfillmentHold",
-      "aliases": [
-        "hold state"
-      ],
-      "definition": "An order state entered when inventory reservation fails. Held orders are re-checked by a scheduled job every 10 minutes and either released to fulfillment or cancelled after 24 hours.",
+      "term": "SLA",
+      "kind": "concept",
+      "description": "The service level agreement for order intake: 99.9% of orders acknowledged within 2 seconds.",
       "evidence": [
         {
-          "filePath": "src/orders/states.ts",
-          "startLine": 21,
-          "endLine": 27,
-          "snippet": "FULFILLMENT_HOLD = \"fulfillment_hold\", // inventory reservation failed; retried by cron",
-          "confidence": 0.85
-        },
-        {
-          "filePath": "src/jobs/release-holds.ts",
-          "startLine": 14,
-          "endLine": 18,
-          "snippet": "schedule.every(\"10 minutes\").run(releaseExpiredHolds);",
-          "confidence": 0.8
+          "file": "README.md",
+          "line": 26,
+          "snippet": "| SLA | The service level agreement for order intake: 99.9% of orders acknowledged within 2 seconds. |"
         }
-      ]
+      ],
+      "confidence": "high"
     }
   ]
 }
