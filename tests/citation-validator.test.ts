@@ -1,89 +1,123 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { loadArtifactStore } from "../src/artifacts/artifact-loader";
 import type { Evidence } from "../src/artifacts/artifact-types";
-import { sampleArtifacts } from "../src/artifacts/sample-artifacts";
+import { SAMPLE_ARTIFACTS_DIR } from "../src/config";
 import {
-  validateArtifactCitations,
-  validateEvidence,
+  validateEvidenceShape,
+  validateStoreCitations,
+  verifyEvidenceAgainstSource,
 } from "../src/validation/citation-validator";
 
 const validEvidence: Evidence = {
-  filePath: "src/api/order-api.ts",
-  startLine: 31,
-  endLine: 38,
-  snippet: 'router.post("/orders", idempotency, validate(orderSchema), enqueueOrder);',
-  confidence: 0.93,
+  file: "src/events/retry-policy.ts",
+  line: 6,
+  snippet: "export const RETRY_DELAYS_MS = [1_000, 4_000, 16_000, 64_000, 256_000];",
 };
 
-describe("validateEvidence", () => {
-  it("accepts a well-formed citation", () => {
-    expect(validateEvidence(validEvidence, "test")).toEqual([]);
-  });
+const tempDirs: string[] = [];
 
-  it("accepts a single-line citation without endLine", () => {
-    const { endLine: _endLine, ...single } = validEvidence;
-    expect(validateEvidence(single, "test")).toEqual([]);
+function makeSourceRoot(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "open-mind-sources-"));
+  tempDirs.push(dir);
+  for (const [path, content] of Object.entries(files)) {
+    const full = join(dir, path);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("validateEvidenceShape", () => {
+  it("accepts a well-formed citation", () => {
+    expect(validateEvidenceShape(validEvidence, "test")).toEqual([]);
   });
 
   it("rejects an empty file path", () => {
-    const issues = validateEvidence({ ...validEvidence, filePath: "   " }, "test");
-    expect(issues.some((issue) => issue.message.includes("filePath"))).toBe(true);
+    const issues = validateEvidenceShape({ ...validEvidence, file: "   " }, "test");
+    expect(issues.some((issue) => issue.message.includes("empty"))).toBe(true);
   });
 
   it("rejects absolute file paths", () => {
-    for (const filePath of ["C:/src/a.ts", "/src/a.ts", "\\src\\a.ts"]) {
-      const issues = validateEvidence({ ...validEvidence, filePath }, "test");
+    for (const file of ["C:/src/a.ts", "/src/a.ts", "\\src\\a.ts"]) {
+      const issues = validateEvidenceShape({ ...validEvidence, file }, "test");
       expect(issues.some((issue) => issue.message.includes("relative"))).toBe(true);
     }
   });
 
   it("rejects paths containing ..", () => {
-    const issues = validateEvidence({ ...validEvidence, filePath: "src/../../etc/passwd" }, "test");
-    expect(issues).toHaveLength(1);
+    const issues = validateEvidenceShape(
+      { ...validEvidence, file: "src/../../etc/passwd" },
+      "test",
+    );
+    expect(issues.some((issue) => issue.message.includes(".."))).toBe(true);
   });
 
-  it("rejects non-positive or non-integer line numbers", () => {
-    expect(validateEvidence({ ...validEvidence, startLine: 0 }, "test")).not.toEqual([]);
-    expect(validateEvidence({ ...validEvidence, startLine: -3 }, "test")).not.toEqual([]);
-    expect(validateEvidence({ ...validEvidence, startLine: 1.5 }, "test")).not.toEqual([]);
-  });
-
-  it("rejects endLine before startLine", () => {
-    const issues = validateEvidence({ ...validEvidence, startLine: 40, endLine: 38 }, "test");
-    expect(issues.some((issue) => issue.message.includes(">= startLine"))).toBe(true);
+  it("rejects non-positive line numbers", () => {
+    const issues = validateEvidenceShape({ ...validEvidence, line: 0 }, "test");
+    expect(issues.some((issue) => issue.message.includes("positive"))).toBe(true);
   });
 
   it("rejects whitespace-only snippets", () => {
-    const issues = validateEvidence({ ...validEvidence, snippet: "  \n " }, "test");
+    const issues = validateEvidenceShape({ ...validEvidence, snippet: "  " }, "test");
     expect(issues.some((issue) => issue.message.includes("snippet"))).toBe(true);
-  });
-
-  it("rejects confidence outside [0, 1]", () => {
-    expect(validateEvidence({ ...validEvidence, confidence: 1.2 }, "test")).not.toEqual([]);
-    expect(validateEvidence({ ...validEvidence, confidence: -0.1 }, "test")).not.toEqual([]);
-  });
-
-  it("reports the provided location on issues", () => {
-    const issues = validateEvidence({ ...validEvidence, confidence: 2 }, "entries[1].evidence[0]");
-    expect(issues[0]?.location).toBe("entries[1].evidence[0]");
   });
 });
 
-describe("validateArtifactCitations", () => {
-  it("passes every bundled sample artifact", () => {
-    for (const artifact of sampleArtifacts) {
-      expect(validateArtifactCitations(artifact)).toEqual([]);
-    }
+describe("verifyEvidenceAgainstSource", () => {
+  it("passes when the cited line exists in the local file", () => {
+    const root = makeSourceRoot({ "src/a.ts": "line one\nline two\nline three\n" });
+    const issues = verifyEvidenceAgainstSource(
+      { file: "src/a.ts", line: 3, snippet: "line three" },
+      "test",
+      root,
+    );
+    expect(issues).toEqual([]);
   });
 
-  it("locates issues inside nested flow steps", () => {
-    const flowMap = sampleArtifacts.find((artifact) => artifact.type === "flow_map");
-    if (!flowMap || flowMap.type !== "flow_map") {
-      throw new Error("flow_map sample missing");
-    }
-    const broken = structuredClone(flowMap);
-    broken.flows[0]!.steps[0]!.evidence[0]!.confidence = 5;
-    const issues = validateArtifactCitations(broken);
-    expect(issues).toHaveLength(1);
-    expect(issues[0]?.location).toBe("flows[0].steps[0].evidence[0]");
+  it("warns when the cited line is beyond the end of the file", () => {
+    const root = makeSourceRoot({ "src/a.ts": "line one\nline two\n" });
+    const issues = verifyEvidenceAgainstSource(
+      { file: "src/a.ts", line: 99, snippet: "line ninety-nine" },
+      "test",
+      root,
+    );
+    expect(issues.length).toBe(1);
+    expect(issues[0]!.message).toMatch(/only \d+ line/);
+  });
+
+  it("warns (does not fail) when the source file is unavailable locally", () => {
+    const root = makeSourceRoot({});
+    const issues = verifyEvidenceAgainstSource(validEvidence, "test", root);
+    expect(issues.length).toBe(1);
+    expect(issues[0]!.message).toMatch(/not available|shape-only/);
+  });
+});
+
+describe("validateStoreCitations", () => {
+  it("reports zero issues for the bundled sample artifacts (shape-only)", () => {
+    const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    expect(validateStoreCitations(store)).toEqual([]);
+  });
+
+  it("verifies citations against a real source tree when provided", () => {
+    const store = loadArtifactStore(SAMPLE_ARTIFACTS_DIR);
+    // Only one cited file exists locally and it is long enough for any citation
+    // into it; every other citation degrades to a shape-only warning.
+    const root = makeSourceRoot({
+      "docs/GLOSSARY.md": Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join("\n"),
+    });
+    const issues = validateStoreCitations(store, root);
+    expect(issues.length).toBeGreaterThan(0);
+    expect(issues.every((issue) => /not available|only \d+ line/.test(issue.message))).toBe(true);
+    expect(issues.some((issue) => issue.message.includes("docs/GLOSSARY.md"))).toBe(false);
   });
 });

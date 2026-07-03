@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0.0",
+  "generator": {
+    "name": "open-mind",
+    "version": "0.1.0"
+  },
+  "generatedAt": "2026-07-03T00:00:00Z",
+  "repository": {
+    "name": "sample-repo",
+    "root": "fixtures/sample-repo",
+    "commit": null
+  },
+  "artifacts": {
+    "metadata": "metadata.json",
+    "glossary": "glossary.json",
+    "architecture": "architecture.json",
+    "flows": "flows.json",
+    "sourceIndex": "source-index.json"
+  }
+}

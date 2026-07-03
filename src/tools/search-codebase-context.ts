@@ -1,109 +1,102 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { tokenize } from "../artifacts/artifact-loader.js";
-import type { ArtifactStore, ContextEntry, Evidence } from "../artifacts/artifact-types.js";
+import type {
+  ArtifactStore,
+  Confidence,
+  ContextEntry,
+  ContextEntryType,
+  Evidence,
+} from "../artifacts/artifact-types.js";
 import type { ServerConfig } from "../config.js";
-import { EvidenceOutputSchema, jsonToolResult } from "./shared.js";
+import { ConfidenceOutputSchema, EvidenceOutputSchema, registerJsonTool } from "./shared.js";
+
+export interface SearchResultEntry {
+  type: ContextEntryType;
+  name: string;
+  description: string;
+  evidence: Evidence[];
+  confidence: Confidence;
+}
+
+export interface SearchCodebaseContextResult {
+  status: "ok" | "no_results";
+  query: string;
+  results: SearchResultEntry[];
+}
 
 export interface SearchInput {
   query: string;
-  maxResults?: number;
+  limit?: number;
 }
 
-export interface SearchResultEntry {
-  name: string;
-  kind: ContextEntry["kind"];
-  artifactId: string;
-  artifactType: ContextEntry["artifactType"];
-  summary: string;
-  score: number;
-  matchedTerms: string[];
-  evidence: Evidence[];
-}
+const MAX_EVIDENCE_PER_RESULT = 3;
 
-export interface SearchResult {
-  query: string;
-  resultCount: number;
-  results: SearchResultEntry[];
-  note?: string;
-}
+/** Prefer curated knowledge over raw source-index hits when scores tie. */
+const TYPE_PRIORITY: Record<ContextEntryType, number> = {
+  glossary: 0,
+  architecture: 1,
+  flow: 2,
+  source: 3,
+};
 
-const NAME_MATCH_SCORE = 3;
-const TEXT_MATCH_SCORE = 1;
-const EXACT_NAME_BONUS = 5;
-const SUMMARY_MAX_LENGTH = 280;
-
-function truncate(text: string): string {
-  return text.length <= SUMMARY_MAX_LENGTH ? text : `${text.slice(0, SUMMARY_MAX_LENGTH - 1)}…`;
+function scoreEntry(entry: ContextEntry, queryTokens: string[]): number {
+  let score = 0;
+  for (const token of queryTokens) {
+    if (entry.nameTokens.has(token)) {
+      score += 3; // a name hit is far stronger than a description mention
+    } else if (entry.textTokens.has(token)) {
+      score += 1;
+    }
+  }
+  return score;
 }
 
 export function searchCodebaseContext(
   store: ArtifactStore,
   config: ServerConfig,
   input: SearchInput,
-): SearchResult {
+): SearchCodebaseContextResult {
   const queryTokens = [...new Set(tokenize(input.query))];
-  const maxResults = input.maxResults ?? config.maxSearchResults;
+  const limit = input.limit && input.limit > 0 ? input.limit : config.maxSearchResults;
 
-  const scored = store.entries
-    .map((entry) => {
-      let score = 0;
-      const matchedTerms: string[] = [];
-      for (const token of queryTokens) {
-        if (entry.nameTokens.has(token)) {
-          score += NAME_MATCH_SCORE;
-          matchedTerms.push(token);
-        } else if (entry.textTokens.has(token)) {
-          score += TEXT_MATCH_SCORE;
-          matchedTerms.push(token);
-        }
-      }
-      if (entry.name.toLowerCase() === input.query.trim().toLowerCase()) {
-        score += EXACT_NAME_BONUS;
-      }
-      return { entry, score, matchedTerms };
-    })
+  const results = store.entries
+    .map((entry) => ({ entry, score: scoreEntry(entry, queryTokens) }))
     .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-    .slice(0, maxResults);
-
-  const results = scored.map(({ entry, score, matchedTerms }) => ({
-    name: entry.name,
-    kind: entry.kind,
-    artifactId: entry.artifactId,
-    artifactType: entry.artifactType,
-    summary: truncate(entry.text),
-    score,
-    matchedTerms,
-    evidence: entry.evidence,
-  }));
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        TYPE_PRIORITY[a.entry.type] - TYPE_PRIORITY[b.entry.type] ||
+        a.entry.name.localeCompare(b.entry.name),
+    )
+    .slice(0, limit)
+    .map(({ entry }) => ({
+      type: entry.type,
+      name: entry.name,
+      description: entry.description,
+      evidence: entry.evidence.slice(0, MAX_EVIDENCE_PER_RESULT),
+      confidence: entry.confidence,
+    }));
 
   return {
+    status: results.length > 0 ? "ok" : "no_results",
     query: input.query,
-    resultCount: results.length,
     results,
-    ...(results.length === 0
-      ? { note: "No matching context entries. Try terms from list_available_artifacts output." }
-      : {}),
   };
 }
 
 const outputSchema = {
+  status: z.enum(["ok", "no_results"]),
   query: z.string(),
-  resultCount: z.number().int(),
   results: z.array(
     z.object({
+      type: z.enum(["glossary", "architecture", "flow", "source"]),
       name: z.string(),
-      kind: z.enum(["glossary_term", "architecture_component", "flow"]),
-      artifactId: z.string(),
-      artifactType: z.enum(["glossary", "architecture", "flow_map"]),
-      summary: z.string(),
-      score: z.number(),
-      matchedTerms: z.array(z.string()),
+      description: z.string(),
       evidence: z.array(EvidenceOutputSchema),
+      confidence: ConfidenceOutputSchema,
     }),
   ),
-  note: z.string().optional(),
 };
 
 export function registerSearchCodebaseContext(
@@ -111,24 +104,25 @@ export function registerSearchCodebaseContext(
   store: ArtifactStore,
   config: ServerConfig,
 ): void {
-  server.registerTool(
+  registerJsonTool(
+    server,
+    store,
     "search_codebase_context",
     {
-      title: "Search codebase context",
+      title: "Search the codebase context",
       description:
-        "Keyword-search the loaded Open Mind context (glossary terms, architecture components, flows). Returns ranked entries, each with file:line evidence from the analyzed codebase.",
+        "Search glossary terms, architecture components, flows, and indexed source symbols for a query. Returns ranked entries, each with file:line evidence and a confidence level. Returns status=no_results (never invented matches) when nothing in the artifacts covers the query.",
       inputSchema: {
-        query: z.string().min(1).describe("Free-text search query, e.g. 'idempotency duplicate orders'"),
-        maxResults: z
+        query: z.string().min(1).describe("Search terms, e.g. 'payment retry backoff'"),
+        limit: z
           .number()
           .int()
-          .min(1)
-          .max(20)
+          .positive()
           .optional()
           .describe("Maximum number of results (default 5)"),
       },
       outputSchema,
     },
-    async (input) => jsonToolResult(searchCodebaseContext(store, config, input)),
+    ({ query, limit }: SearchInput) => searchCodebaseContext(store, config, { query, limit }),
   );
 }

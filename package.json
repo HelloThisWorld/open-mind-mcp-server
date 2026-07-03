@@ -1,7 +1,7 @@
 {
   "name": "open-mind-mcp-server",
-  "version": "0.1.0",
-  "description": "MCP server that exposes Open Mind's verification-first, source-traceable codebase context as tools for AI agents.",
+  "version": "0.2.0",
+  "description": "MCP server that exposes Open Mind's verification-first, source-traceable codebase context artifacts as tools for AI agents.",
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -29,8 +29,11 @@
     "build": "tsc",
     "test": "vitest run",
     "demo": "tsx src/demo.ts",
+    "demo:sample": "tsx src/demo.ts --artifacts ./examples/sample-open-mind-artifacts",
+    "demo:openmind": "tsx src/demo.ts --openmind",
     "dev": "tsx src/server.ts",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",

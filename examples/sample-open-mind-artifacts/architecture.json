@@ -1,106 +1,81 @@
 {
-  "id": "architecture-acme-orders",
-  "type": "architecture",
-  "title": "Architecture summary for acme-orders",
-  "sourceRepo": "github.com/acme/acme-orders",
-  "generatedAt": "2026-06-28T14:12:00Z",
-  "generator": "open-mind@0.4.2 (demo output)",
+  "schemaVersion": "1.0.0",
   "components": [
     {
-      "name": "OrderApi",
-      "summary": "HTTP entry point for order operations. Validates request payloads, enforces idempotency via the Idempotency-Key header, and enqueues accepted orders onto the OrderQueue instead of processing them inline.",
+      "name": "src",
+      "kind": "module",
+      "description": "Directory module 'src' with 2 file(s), 32 line(s) of TypeScript, and 3 extracted definition(s).",
       "responsibilities": [
-        "Validate order payloads against the OpenAPI schema",
-        "Enforce idempotency via the Idempotency-Key header",
-        "Enqueue accepted orders onto the OrderQueue"
-      ],
-      "dependsOn": [
-        "OrderQueue"
+        "Defines RouteHandler (type) in src/http-app.ts",
+        "Defines HttpApp (class) in src/http-app.ts",
+        "Defines startServer (function) in src/server.ts"
       ],
       "evidence": [
         {
-          "filePath": "src/api/order-api.ts",
-          "startLine": 31,
-          "endLine": 38,
-          "snippet": "router.post(\"/orders\", idempotency, validate(orderSchema), enqueueOrder);",
-          "confidence": 0.93
+          "file": "src/http-app.ts",
+          "line": 5,
+          "snippet": "export type RouteHandler = (body: Record<string, unknown>) => Promise<unknown>;"
         }
-      ]
+      ],
+      "confidence": "medium"
     },
     {
-      "name": "OrderQueue",
-      "summary": "Durable queue built on Redis Streams that decouples order intake from processing. Consumers acknowledge a message only after the OrderLedger write for that order has committed.",
+      "name": "src/events",
+      "kind": "module",
+      "description": "Directory module 'src/events' with 4 file(s), 71 line(s) of TypeScript, and 8 extracted definition(s).",
       "responsibilities": [
-        "Buffer accepted orders durably between intake and processing",
-        "Guarantee at-least-once delivery to order consumers"
+        "Defines parkInDeadLetterQueue (function) in src/events/dead-letter-queue.ts",
+        "Defines listParkedEvents (function) in src/events/dead-letter-queue.ts",
+        "Defines EventPublisher (class) in src/events/event-publisher.ts",
+        "Defines publishEvent (function) in src/events/event-publisher.ts",
+        "Defines tryDeliver (function) in src/events/event-publisher.ts",
+        "Defines wait (function) in src/events/event-publisher.ts"
       ],
-      "dependsOn": [],
       "evidence": [
         {
-          "filePath": "src/queue/order-queue.ts",
-          "startLine": 24,
-          "endLine": 27,
-          "snippet": "await redis.xadd(STREAM_KEY, \"*\", \"order\", serialize(order));",
-          "confidence": 0.9
+          "file": "src/events/dead-letter-queue.ts",
+          "line": 11,
+          "snippet": "export function parkInDeadLetterQueue(event: OrderCreatedEvent): void {"
         }
-      ]
+      ],
+      "confidence": "medium"
     },
     {
-      "name": "PaymentGateway",
-      "summary": "Adapter around the external payment provider. It forwards tokenized payment intents to the provider and never persists raw payment details; only opaque intent identifiers are handled by this service.",
+      "name": "src/routes",
+      "kind": "module",
+      "description": "Directory module 'src/routes' with 1 file(s), 17 line(s) of TypeScript, and 1 extracted definition(s).",
       "responsibilities": [
-        "Capture tokenized payment intents through the provider SDK",
-        "Translate provider errors into domain errors"
+        "Defines registerOrderRoutes (function) in src/routes/orders.ts"
       ],
-      "dependsOn": [],
       "evidence": [
         {
-          "filePath": "src/payments/payment-gateway.ts",
-          "startLine": 33,
-          "endLine": 36,
-          "snippet": "const capture = await provider.captureIntent(order.paymentIntentId);",
-          "confidence": 0.9
+          "file": "src/routes/orders.ts",
+          "line": 8,
+          "snippet": "export function registerOrderRoutes(app: HttpApp): void {"
         }
-      ]
+      ],
+      "confidence": "medium"
     },
     {
-      "name": "WebhookDispatcher",
-      "summary": "Delivers order lifecycle events to subscriber endpoints and retries failed deliveries with exponential backoff as defined by the RetryPolicy. Exhausted events are parked in the dead-letter queue.",
+      "name": "src/services",
+      "kind": "module",
+      "description": "Directory module 'src/services' with 3 file(s), 66 line(s) of TypeScript, and 8 extracted definition(s).",
       "responsibilities": [
-        "Deliver order events to registered subscriber endpoints",
-        "Apply the RetryPolicy backoff schedule to failed deliveries",
-        "Park exhausted events in the dead-letter queue"
-      ],
-      "dependsOn": [
-        "OrderQueue"
+        "Defines NotificationService (class) in src/services/notification-service.ts",
+        "Defines sendOrderConfirmation (function) in src/services/notification-service.ts",
+        "Defines NewOrder (interface) in src/services/order-service.ts",
+        "Defines OrderService (class) in src/services/order-service.ts",
+        "Defines createOrder (function) in src/services/order-service.ts",
+        "Defines ChargeResult (interface) in src/services/payment-gateway.ts"
       ],
       "evidence": [
         {
-          "filePath": "src/webhooks/webhook-dispatcher.ts",
-          "startLine": 18,
-          "endLine": 25,
-          "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}\nawait scheduler.enqueue(event, delay);",
-          "confidence": 0.94
+          "file": "src/services/notification-service.ts",
+          "line": 6,
+          "snippet": "export class NotificationService {"
         }
-      ]
-    },
-    {
-      "name": "InventoryService",
-      "summary": "Reserves stock when an order is accepted and releases reservations when an order is cancelled or parked in FulfillmentHold.",
-      "responsibilities": [
-        "Reserve stock for accepted orders",
-        "Release reservations on cancellation or hold expiry"
       ],
-      "dependsOn": [],
-      "evidence": [
-        {
-          "filePath": "src/inventory/inventory-service.ts",
-          "startLine": 19,
-          "endLine": 23,
-          "snippet": "async reserve(items: OrderItem[]): Promise<Reservation> {",
-          "confidence": 0.88
-        }
-      ]
+      "confidence": "medium"
     }
   ]
 }
