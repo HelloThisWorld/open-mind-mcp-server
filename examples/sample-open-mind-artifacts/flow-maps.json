@@ -1,0 +1,133 @@
+{
+  "id": "flow-maps-acme-orders",
+  "type": "flow_map",
+  "title": "Key flows in acme-orders",
+  "sourceRepo": "github.com/acme/acme-orders",
+  "generatedAt": "2026-06-28T14:12:00Z",
+  "generator": "open-mind@0.4.2 (demo output)",
+  "flows": [
+    {
+      "name": "order_checkout_flow",
+      "summary": "Path of an order from HTTP submission to fulfillment handoff.",
+      "steps": [
+        {
+          "order": 1,
+          "description": "OrderApi validates the payload and checks the Idempotency-Key before accepting the order.",
+          "evidence": [
+            {
+              "filePath": "src/api/order-api.ts",
+              "startLine": 31,
+              "endLine": 38,
+              "snippet": "router.post(\"/orders\", idempotency, validate(orderSchema), enqueueOrder);",
+              "confidence": 0.93
+            }
+          ]
+        },
+        {
+          "order": 2,
+          "description": "The accepted order is appended to the OrderQueue on Redis Streams.",
+          "evidence": [
+            {
+              "filePath": "src/queue/order-queue.ts",
+              "startLine": 24,
+              "endLine": 27,
+              "snippet": "await redis.xadd(STREAM_KEY, \"*\", \"order\", serialize(order));",
+              "confidence": 0.9
+            }
+          ]
+        },
+        {
+          "order": 3,
+          "description": "A queue consumer reserves inventory through the InventoryService.",
+          "evidence": [
+            {
+              "filePath": "src/workers/order-consumer.ts",
+              "startLine": 42,
+              "endLine": 47,
+              "snippet": "const reservation = await inventory.reserve(order.items);",
+              "confidence": 0.88
+            }
+          ]
+        },
+        {
+          "order": 4,
+          "description": "PaymentGateway captures the tokenized payment intent for the order.",
+          "evidence": [
+            {
+              "filePath": "src/payments/payment-gateway.ts",
+              "startLine": 33,
+              "endLine": 36,
+              "snippet": "const capture = await provider.captureIntent(order.paymentIntentId);",
+              "confidence": 0.9
+            }
+          ]
+        },
+        {
+          "order": 5,
+          "description": "The state transition is appended to the OrderLedger and an order.confirmed event is handed to the WebhookDispatcher.",
+          "evidence": [
+            {
+              "filePath": "src/ledger/order-ledger.ts",
+              "startLine": 22,
+              "endLine": 26,
+              "snippet": "await appendTransition({ orderId, state: \"confirmed\" });",
+              "confidence": 0.87
+            },
+            {
+              "filePath": "src/webhooks/webhook-dispatcher.ts",
+              "startLine": 41,
+              "endLine": 43,
+              "snippet": "dispatcher.publish(\"order.confirmed\", order);",
+              "confidence": 0.85
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "webhook_delivery_flow",
+      "summary": "How order events reach subscriber endpoints, including retries with exponential backoff and dead-letter handling.",
+      "steps": [
+        {
+          "order": 1,
+          "description": "WebhookDispatcher pops the next pending event from the delivery queue.",
+          "evidence": [
+            {
+              "filePath": "src/webhooks/webhook-dispatcher.ts",
+              "startLine": 12,
+              "endLine": 15,
+              "snippet": "const event = await queue.nextPending();",
+              "confidence": 0.9
+            }
+          ]
+        },
+        {
+          "order": 2,
+          "description": "The event is POSTed to every registered subscriber endpoint with an HMAC signature header.",
+          "evidence": [
+            {
+              "filePath": "src/webhooks/delivery.ts",
+              "startLine": 27,
+              "endLine": 33,
+              "snippet": "await fetch(subscriber.url, { method: \"POST\", headers: sign(payload), body: payload });",
+              "confidence": 0.86
+            }
+          ]
+        },
+        {
+          "order": 3,
+          "description": "Failed deliveries are rescheduled using the RetryPolicy delays; after the final attempt the event is parked in the dead-letter queue.",
+          "evidence": [
+            {
+              "filePath": "src/webhooks/webhook-dispatcher.ts",
+              "startLine": 18,
+              "endLine": 25,
+              "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}\nawait scheduler.enqueue(event, delay);",
+              "confidence": 0.94
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

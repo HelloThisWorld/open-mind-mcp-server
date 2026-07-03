@@ -1,0 +1,106 @@
+{
+  "id": "architecture-acme-orders",
+  "type": "architecture",
+  "title": "Architecture summary for acme-orders",
+  "sourceRepo": "github.com/acme/acme-orders",
+  "generatedAt": "2026-06-28T14:12:00Z",
+  "generator": "open-mind@0.4.2 (demo output)",
+  "components": [
+    {
+      "name": "OrderApi",
+      "summary": "HTTP entry point for order operations. Validates request payloads, enforces idempotency via the Idempotency-Key header, and enqueues accepted orders onto the OrderQueue instead of processing them inline.",
+      "responsibilities": [
+        "Validate order payloads against the OpenAPI schema",
+        "Enforce idempotency via the Idempotency-Key header",
+        "Enqueue accepted orders onto the OrderQueue"
+      ],
+      "dependsOn": [
+        "OrderQueue"
+      ],
+      "evidence": [
+        {
+          "filePath": "src/api/order-api.ts",
+          "startLine": 31,
+          "endLine": 38,
+          "snippet": "router.post(\"/orders\", idempotency, validate(orderSchema), enqueueOrder);",
+          "confidence": 0.93
+        }
+      ]
+    },
+    {
+      "name": "OrderQueue",
+      "summary": "Durable queue built on Redis Streams that decouples order intake from processing. Consumers acknowledge a message only after the OrderLedger write for that order has committed.",
+      "responsibilities": [
+        "Buffer accepted orders durably between intake and processing",
+        "Guarantee at-least-once delivery to order consumers"
+      ],
+      "dependsOn": [],
+      "evidence": [
+        {
+          "filePath": "src/queue/order-queue.ts",
+          "startLine": 24,
+          "endLine": 27,
+          "snippet": "await redis.xadd(STREAM_KEY, \"*\", \"order\", serialize(order));",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "name": "PaymentGateway",
+      "summary": "Adapter around the external payment provider. It forwards tokenized payment intents to the provider and never persists raw payment details; only opaque intent identifiers are handled by this service.",
+      "responsibilities": [
+        "Capture tokenized payment intents through the provider SDK",
+        "Translate provider errors into domain errors"
+      ],
+      "dependsOn": [],
+      "evidence": [
+        {
+          "filePath": "src/payments/payment-gateway.ts",
+          "startLine": 33,
+          "endLine": 36,
+          "snippet": "const capture = await provider.captureIntent(order.paymentIntentId);",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "name": "WebhookDispatcher",
+      "summary": "Delivers order lifecycle events to subscriber endpoints and retries failed deliveries with exponential backoff as defined by the RetryPolicy. Exhausted events are parked in the dead-letter queue.",
+      "responsibilities": [
+        "Deliver order events to registered subscriber endpoints",
+        "Apply the RetryPolicy backoff schedule to failed deliveries",
+        "Park exhausted events in the dead-letter queue"
+      ],
+      "dependsOn": [
+        "OrderQueue"
+      ],
+      "evidence": [
+        {
+          "filePath": "src/webhooks/webhook-dispatcher.ts",
+          "startLine": 18,
+          "endLine": 25,
+          "snippet": "const delay = RETRY_DELAYS_MS[attempt];\nif (delay === undefined) {\n  return deadLetter.park(event);\n}\nawait scheduler.enqueue(event, delay);",
+          "confidence": 0.94
+        }
+      ]
+    },
+    {
+      "name": "InventoryService",
+      "summary": "Reserves stock when an order is accepted and releases reservations when an order is cancelled or parked in FulfillmentHold.",
+      "responsibilities": [
+        "Reserve stock for accepted orders",
+        "Release reservations on cancellation or hold expiry"
+      ],
+      "dependsOn": [],
+      "evidence": [
+        {
+          "filePath": "src/inventory/inventory-service.ts",
+          "startLine": 19,
+          "endLine": 23,
+          "snippet": "async reserve(items: OrderItem[]): Promise<Reservation> {",
+          "confidence": 0.88
+        }
+      ]
+    }
+  ]
+}
