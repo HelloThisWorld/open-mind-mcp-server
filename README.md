@@ -22,6 +22,10 @@ Server: { "status": "unsupported",
 No API keys. No network. `npm install && npm run demo` and you'll see all five tools answer — and refuse to answer — from bundled sample artifacts.
 
 ---
+Related projects:
+- [Open Mind](https://github.com/HelloThisWorld/open-mind): generates source-traceable codebase artifacts
+- [open-mind-mcp-server](https://github.com/HelloThisWorld/open-mind-mcp-server): exposes those artifacts as MCP tools for agents
+- [agent-skill-verification-template](https://github.com/HelloThisWorld/agent-skill-verification-template): tests agent skills/tools with evals, metrics, traces, and replay artifacts
 
 ## What this is (and is not)
 
