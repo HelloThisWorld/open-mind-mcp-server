@@ -37,7 +37,7 @@ export function validateEvidenceShape(evidence: Evidence, location: string): Cit
 
   if (file.trim().length === 0) {
     issues.push({ location, message: "evidence file path must not be empty" });
-  } else if (isAbsolute(file) || DRIVE_PREFIX.test(file) || file.startsWith("/")) {
+  } else if (isAbsolute(file) || DRIVE_PREFIX.test(file) || file.startsWith("/") || file.startsWith("\\")) {
     issues.push({
       location,
       message: `evidence file path must be relative to the repository root, got "${file}"`,
